@@ -60,11 +60,11 @@ public sealed class HandCompletedConsumer(
             }
 
             stats.TotalHandsPlayed++;
-            // Update win rate (BB/100) using running weighted average
+            // Store as BB/100: (net chips / bigBlind) × 100 = BB won per 100 hands
             if (payload.BigBlind > 0)
             {
-                decimal bbWon = result.NetAmount / (decimal)payload.BigBlind;
-                stats.WinRateBb100 = ((stats.WinRateBb100 * (stats.TotalHandsPlayed - 1)) + bbWon)
+                decimal bbWon100 = (result.NetAmount / (decimal)payload.BigBlind) * 100m;
+                stats.WinRateBb100 = ((stats.WinRateBb100 * (stats.TotalHandsPlayed - 1)) + bbWon100)
                                      / stats.TotalHandsPlayed;
             }
             stats.UpdatedAt = DateTime.UtcNow;

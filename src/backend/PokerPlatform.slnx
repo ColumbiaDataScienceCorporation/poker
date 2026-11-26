@@ -26,6 +26,7 @@
   </Folder>
   <Folder Name="/Services/Player/">
     <Project Path="Services/Player/PokerPlatform.Player.API/PokerPlatform.Player.API.csproj" />
+    <Project Path="Services/Player/PokerPlatform.Player.Tests/PokerPlatform.Player.Tests.csproj" />
   </Folder>
   <Folder Name="/Services/Simulation/">
     <Project Path="Services/Simulation/PokerPlatform.Simulation.Tests/PokerPlatform.Simulation.Tests.csproj" />
