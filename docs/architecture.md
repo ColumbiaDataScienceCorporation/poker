@@ -45,6 +45,7 @@ graph TD
     GAME --> KAFKA
     GAME --> REDIS
     GAME --> PG
+    GAME -- "hand history (async)" --> MINIO
     LOBBY --> PG & REDIS
     AUTH --> PG
     PLAYER --> PG
@@ -52,6 +53,8 @@ graph TD
     NOTIF --> KAFKA & HUB
     SIM --> GAME & LOBBY
     KAFKA --> NOTIF
+    NOTIF -- "read for replay" --> MINIO
+    GW -- "GET /api/games/history/{handId}" --> MINIO
 ```
 
 ---
