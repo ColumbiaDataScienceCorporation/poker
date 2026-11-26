@@ -1,0 +1,72 @@
+name: CD — Staging
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  deploy-staging:
+    name: Deploy to Staging
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.x'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Build & test (must pass before deploy)
+        run: |
+          dotnet restore src/backend/PokerPlatform.slnx
+          dotnet test src/backend/PokerPlatform.slnx --configuration Release
+          cd src/frontend/web && pnpm install && pnpm run build
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to container registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push service images
+        run: |
+          TAG="ghcr.io/${{ github.repository }}"
+          SHA="${{ github.sha }}"
+          for svc in Auth GameEngine Lobby Player Payment Simulation; do
+            docker build \
+              -f "src/backend/Services/${svc}/PokerPlatform.${svc}.API/Dockerfile" \
+              -t "${TAG}/${svc,,}:${SHA}" \
+              -t "${TAG}/${svc,,}:staging-latest" \
+              src/backend
+            docker push "${TAG}/${svc,,}:${SHA}"
+            docker push "${TAG}/${svc,,}:staging-latest"
+          done
+
+      - name: Deploy to k3d staging cluster
+        run: |
+          # Update image tags in K8s manifests and apply
+          find infra/k8s -name "*.yaml" | xargs sed -i \
+            "s|poker-platform/\([^:]*\):latest|ghcr.io/${{ github.repository }}/\1:${{ github.sha }}|g"
+          kubectl apply -f infra/k8s/namespaces/
+          kubectl apply -f infra/k8s/configmaps/
+          kubectl apply -f infra/k8s/deployments/
+          kubectl apply -f infra/k8s/services/
+          kubectl apply -f infra/k8s/ingress/
+          kubectl apply -f infra/k8s/hpa/
+          kubectl rollout status deployment/game-engine -n poker-platform --timeout=120s
+
+      - name: Smoke test staging
+        run: |
+          sleep 10
+          curl -sf http://staging.poker.local/health/live || exit 1
+          echo "Staging smoke test passed"

@@ -21,10 +21,13 @@ export function NavBar() {
       <div style={s.links}>
         <NavLink label="Lobby"       path="/lobby"       active={active('/lobby')} />
         <NavLink label="Leaderboard" path="/leaderboard" active={active('/leaderboard')} />
+        <NavLink label="Cashier"     path="/cashier"     active={active('/cashier')} />
         <NavLink label="Admin"       path="/admin"       active={active('/admin')} />
       </div>
       <div style={s.user}>
-        <span style={s.displayName}>{displayName}</span>
+        <span style={s.displayName} onClick={() => navigate('/profile')} title="View profile">
+          {displayName}
+        </span>
         <button style={s.logoutBtn} onClick={handleLogout}>Log out</button>
       </div>
     </nav>

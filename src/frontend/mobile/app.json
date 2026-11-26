@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "Poker Platform",
+    "slug": "poker-platform",
+    "version": "1.0.0",
+    "orientation": "default",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0d2137"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.poker.platform"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0d2137"
+      },
+      "package": "com.poker.platform"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": ["expo-router", "expo-notifications"]
+  }
+}

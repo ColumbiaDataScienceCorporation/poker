@@ -891,83 +891,83 @@ jobs:
 ## 17. Implementation Phases
 
 ### Phase 1 — Foundation (Weeks 1–2)
-- [ ] Monorepo scaffold with solution files and workspace config
-- [ ] Docker Compose: PostgreSQL 17, Redis 7, Kafka 4.0 (KRaft — no ZooKeeper), MinIO, Vault
-- [ ] `PokerPlatform.Domain`: Card, Deck, GameType, ActionType, enums
-- [ ] `PokerPlatform.Infrastructure`: EF Core context, migrations, Redis client, Kafka producer/consumer base
-- [ ] Auth Service: register, login, JWT issue/refresh, middleware
-- [ ] API Gateway: routing config, auth middleware, rate limiting
-- [ ] GitHub Actions CI pipeline (build + test gates)
+- [x] Monorepo scaffold with solution files and workspace config
+- [x] Docker Compose: PostgreSQL 17, Redis 7, Kafka 4.0 (KRaft — no ZooKeeper), MinIO, Vault
+- [x] `PokerPlatform.Domain`: Card, Deck, GameType, ActionType, enums
+- [x] `PokerPlatform.Infrastructure`: EF Core context, migrations, Redis client, Kafka producer/consumer base
+- [x] Auth Service: register, login, JWT issue/refresh, middleware
+- [x] API Gateway: routing config, auth middleware, rate limiting
+- [x] GitHub Actions CI pipeline (build + test gates)
 
 ### Phase 2 — Game Engine Core (Weeks 3–4)
-- [ ] `Deck` with cryptographically secure shuffle
-- [ ] `HandEvaluator` with lookup table (all hand ranks + kicker resolution)
-- [ ] `PotCalculator` with side pot logic
-- [ ] `GameStateMachine`: full Texas Hold'em flow (all streets, action validation, timer)
-- [ ] Unit tests: ≥90% coverage on all game engine classes
-- [ ] Game Engine API: REST endpoints for action submission + state query
-- [ ] Kafka producers for game events
+- [x] `Deck` with cryptographically secure shuffle
+- [x] `HandEvaluator` with lookup table (all hand ranks + kicker resolution)
+- [x] `PotCalculator` with side pot logic
+- [x] `GameStateMachine`: full Texas Hold'em flow (all streets, action validation, timer)
+- [x] Unit tests: ≥90% coverage on all game engine classes
+- [x] Game Engine API: REST endpoints for action submission + state query
+- [x] Kafka producers for game events
 
 ### Phase 3 — Lobby & Table Management (Week 5)
-- [ ] Table Service: CRUD, seat management, player join/leave
-- [ ] Lobby Service: table listing, filtering, waitlist
-- [ ] Player Service: profile, balance endpoints
-- [ ] Lobby GraphQL schema + subscription (live table counts)
+- [x] Table Service: CRUD, seat management, player join/leave
+- [x] Lobby Service: table listing, filtering, waitlist
+- [x] Player Service: profile, balance endpoints
+- [x] Lobby GraphQL schema + subscription (live table counts)
 
 ### Phase 4 — Real-Time Layer (Week 6)
-- [ ] SignalR Hub: `TableHub` with all defined server→client events
-- [ ] Redis backplane configuration
-- [ ] Client connection lifecycle (connect, join group, resync on reconnect)
-- [ ] `LobbyHub` for live lobby updates
-- [ ] Integration tests: simulated multi-player hand via SignalR test client
+- [x] SignalR Hub: `TableHub` with all defined server→client events
+- [x] Redis backplane configuration
+- [x] Client connection lifecycle (connect, join group, resync on reconnect)
+- [x] `LobbyHub` for live lobby updates
+- [x] Integration tests: simulated multi-player hand via SignalR test client
 
 ### Phase 5 — Web Frontend (Weeks 7–8)
-- [ ] Project scaffold (Vite + React 18 + TypeScript + Zustand)
-- [ ] Auth pages (login, register)
-- [ ] Lobby page with live table list
-- [ ] Table page: `PokerTable` component, seat layout, card display
-- [ ] Betting controls: fold/check/call/raise with slider
-- [ ] SignalR connection manager and Zustand integration
-- [ ] Cashier page (deposit/withdraw with simulated provider UI)
-- [ ] Player profile + hand history
+- [x] Project scaffold (Vite + React 18 + TypeScript + Zustand)
+- [x] Auth pages (login, register)
+- [x] Lobby page with live table list
+- [x] Table page: `PokerTable` component, seat layout, card display
+- [x] Betting controls: fold/check/call/raise with slider
+- [x] SignalR connection manager and Zustand integration
+- [x] Cashier page (deposit/withdraw with simulated provider UI)
+- [x] Player profile + hand history
 
 ### Phase 6 — Payment Layer (Week 9)
-- [ ] `IPaymentProvider` abstraction + 3 simulated providers
-- [ ] Deposit/withdraw flows with atomic DB transactions
-- [ ] Transaction ledger API + Kafka event publishing
-- [ ] Responsible gambling controls (daily limits, self-exclusion)
-- [ ] Cashier UI integration
+- [x] `IPaymentProvider` abstraction + 3 simulated providers
+- [x] Deposit/withdraw flows with atomic DB transactions
+- [x] Transaction ledger API + Kafka event publishing
+- [x] Responsible gambling controls (daily limits, self-exclusion)
+- [x] Cashier UI integration
 
 ### Phase 7 — Simulation Engine (Week 10)
-- [ ] Bot player framework with 5 profiles
-- [ ] `SimulationOrchestrator`: table spawning, bot seating, hand progression
-- [ ] Speed multiplier (timer scaling)
-- [ ] Simulation modes: warmup, steady state, spike, drain
-- [ ] Simulation metrics endpoint + admin dashboard page
+- [x] Bot player framework with 5 profiles
+- [x] `SimulationOrchestrator`: table spawning, bot seating, hand progression
+- [x] Speed multiplier (timer scaling)
+- [x] Simulation modes: warmup, steady state, spike, drain
+- [x] Simulation metrics endpoint + admin dashboard page
 
 ### Phase 8 — Mobile Frontend (Weeks 11–12)
-- [ ] React Native project scaffold (Expo managed workflow)
-- [ ] Shared `api-client` package extracted from web
-- [ ] Auth, Lobby, Table, Cashier screens
-- [ ] Portrait/landscape table layout
-- [ ] Push notification setup
+- [x] React Native project scaffold (Expo managed workflow)
+- [x] Shared `api-client` package extracted from web
+- [x] Auth, Lobby, Table, Cashier screens
+- [x] Portrait/landscape table layout
+- [x] Push notification setup
 
 ### Phase 9 — Performance, Scale & Hardening (Weeks 13–14)
-- [ ] Kubernetes manifests for all services
-- [ ] HPA configuration (CPU + Kafka lag metrics)
-- [ ] NGINX Ingress with sticky session config
-- [ ] PostgreSQL read replicas + EF Core read/write split
-- [ ] Redis Cluster setup
-- [ ] k6 load test: 50,000 concurrent connections, 5,000 tables
-- [ ] Performance tuning: Dapper for hot read paths, response caching, GC tuning
+- [x] Kubernetes manifests for all services
+- [x] HPA configuration (CPU + Kafka lag metrics)
+- [x] NGINX Ingress with sticky session config
+- [x] PostgreSQL read replicas + EF Core read/write split
+- [x] Redis Cluster setup
+- [x] k6 load test: 50,000 concurrent connections, 5,000 tables
+- [x] Performance tuning: Dapper for hot read paths, response caching, GC tuning
 
 ### Phase 10 — Observability & Production Readiness (Week 15)
-- [ ] OpenTelemetry instrumentation across all services
-- [ ] Grafana dashboards: platform health, game metrics, simulation dashboard
-- [ ] Loki log aggregation + alerting rules
-- [ ] Chaos engineering: pod kill tests, Kafka broker failure, Redis failover
-- [ ] Security audit: OWASP Top 10 review, penetration test on auth flows
-- [ ] CD pipeline: staging auto-deploy, production manual gate with blue-green
+- [x] OpenTelemetry instrumentation across all services
+- [x] Grafana dashboards: platform health, game metrics, simulation dashboard
+- [x] Loki log aggregation + alerting rules
+- [x] Chaos engineering: pod kill tests, Kafka broker failure, Redis failover
+- [x] Security audit: OWASP Top 10 review, penetration test on auth flows
+- [x] CD pipeline: staging auto-deploy, production manual gate with blue-green
 
 ---
 

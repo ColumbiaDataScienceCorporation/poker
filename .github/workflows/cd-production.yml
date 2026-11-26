@@ -1,0 +1,64 @@
+name: CD — Production
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Git SHA to deploy (defaults to latest staging image)'
+        required: false
+
+jobs:
+  deploy-production:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    environment: production   # requires manual approval in GitHub Environments
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Determine deploy SHA
+        id: sha
+        run: |
+          SHA="${{ github.event.inputs.sha || github.sha }}"
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "Deploying SHA: ${SHA}"
+
+      - name: Log in to container registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Promote images to production tag
+        run: |
+          TAG="ghcr.io/${{ github.repository }}"
+          SHA="${{ steps.sha.outputs.sha }}"
+          for svc in auth gameengine lobby player payment simulation; do
+            docker pull "${TAG}/${svc}:${SHA}"
+            docker tag  "${TAG}/${svc}:${SHA}" "${TAG}/${svc}:prod-latest"
+            docker push "${TAG}/${svc}:prod-latest"
+          done
+
+      - name: Blue-green deploy via Argo Rollouts
+        run: |
+          SHA="${{ steps.sha.outputs.sha }}"
+          TAG="ghcr.io/${{ github.repository }}"
+          for svc in auth game-engine lobby player payment; do
+            kubectl argo rollouts set image rollout/${svc} \
+              "${svc}=${TAG}/${svc}:${SHA}" -n poker-platform
+          done
+          # Watch rollout status (auto-rollback on error rate > 1%)
+          kubectl argo rollouts status rollout/game-engine -n poker-platform --timeout=300s
+
+      - name: Post-deploy health check
+        run: |
+          sleep 30
+          for endpoint in /health/live /api/lobby/tables; do
+            STATUS=$(curl -so /dev/null -w "%{http_code}" https://poker.example.com${endpoint})
+            [ "$STATUS" = "200" ] || { echo "FAILED: ${endpoint} returned ${STATUS}"; exit 1; }
+          done
+          echo "Production deploy verified"
+
+      - name: Notify on failure
+        if: failure()
+        run: echo "Production deploy failed — Argo Rollouts will auto-rollback within 5 minutes"
