@@ -6,6 +6,7 @@
   <Folder Name="/Services/Auth/">
     <Project Path="Services/Auth/PokerPlatform.Auth.API/PokerPlatform.Auth.API.csproj" />
     <Project Path="Services/Auth/PokerPlatform.Auth.Core/PokerPlatform.Auth.Core.csproj" />
+    <Project Path="Services/Auth/PokerPlatform.Auth.Tests/PokerPlatform.Auth.Tests.csproj" />
   </Folder>
   <Folder Name="/Services/GameEngine/">
     <Project Path="Services/GameEngine/PokerPlatform.GameEngine.API/PokerPlatform.GameEngine.API.csproj" />
@@ -14,17 +15,20 @@
   </Folder>
   <Folder Name="/Services/Lobby/">
     <Project Path="Services/Lobby/PokerPlatform.Lobby.API/PokerPlatform.Lobby.API.csproj" />
+    <Project Path="Services/Lobby/PokerPlatform.Lobby.Tests/PokerPlatform.Lobby.Tests.csproj" />
   </Folder>
   <Folder Name="/Services/Notification/">
     <Project Path="Services/Notification/PokerPlatform.Notification.Worker/PokerPlatform.Notification.Worker.csproj" />
   </Folder>
   <Folder Name="/Services/Payment/">
     <Project Path="Services/Payment/PokerPlatform.Payment.API/PokerPlatform.Payment.API.csproj" />
+    <Project Path="Services/Payment/PokerPlatform.Payment.Tests/PokerPlatform.Payment.Tests.csproj" />
   </Folder>
   <Folder Name="/Services/Player/">
     <Project Path="Services/Player/PokerPlatform.Player.API/PokerPlatform.Player.API.csproj" />
   </Folder>
   <Folder Name="/Services/Simulation/">
+    <Project Path="Services/Simulation/PokerPlatform.Simulation.Tests/PokerPlatform.Simulation.Tests.csproj" />
     <Project Path="Services/Simulation/PokerPlatform.Simulation.Worker/PokerPlatform.Simulation.Worker.csproj" />
   </Folder>
   <Folder Name="/Shared/">
