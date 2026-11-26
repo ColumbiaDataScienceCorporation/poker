@@ -23,6 +23,7 @@
   <ItemGroup>
     <ProjectReference Include="..\PokerPlatform.GameEngine.Core\PokerPlatform.GameEngine.Core.csproj" />
     <ProjectReference Include="..\..\..\Shared\PokerPlatform.Domain\PokerPlatform.Domain.csproj" />
+    <ProjectReference Include="..\PokerPlatform.GameEngine.API\PokerPlatform.GameEngine.API.csproj" />
   </ItemGroup>
 
 </Project>
