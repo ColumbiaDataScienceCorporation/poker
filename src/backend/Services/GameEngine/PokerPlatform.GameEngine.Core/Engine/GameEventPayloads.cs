@@ -30,5 +30,6 @@ public sealed record HoleCardsDealtPayload(
 
 public sealed record HandCompletePayload(
     IReadOnlyList<HandResult> Results,
-    Domain.Cards.Card[]       CommunityCards
+    Domain.Cards.Card[]       CommunityCards,
+    long                      BigBlind   // included so consumers can calculate BB/100
 );

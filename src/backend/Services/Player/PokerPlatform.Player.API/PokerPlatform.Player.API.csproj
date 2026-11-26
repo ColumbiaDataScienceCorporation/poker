@@ -7,6 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Confluent.Kafka" Version="2.16.0" />
     <PackageReference Include="FluentValidation.AspNetCore" Version="11.3.1" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="11.0.0" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.15" />
@@ -18,11 +19,13 @@
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="11.0.0" />
     <PackageReference Include="Serilog.AspNetCore" Version="11.0.0" />
     <PackageReference Include="Serilog.Sinks.Console" Version="6.1.1" />
+    <PackageReference Include="StackExchange.Redis" Version="3.4.35" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\..\Shared\PokerPlatform.Domain\PokerPlatform.Domain.csproj" />
     <ProjectReference Include="..\..\..\Shared\PokerPlatform.Infrastructure\PokerPlatform.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\..\Shared\PokerPlatform.Contracts\PokerPlatform.Contracts.csproj" />
   </ItemGroup>
 
 </Project>

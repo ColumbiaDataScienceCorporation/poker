@@ -4,28 +4,28 @@ Traces every functional requirement from the implementation plan to a specific t
 
 **Current baseline:** 51 unit tests passing across 5 projects. This plan defines the full test suite needed to verify the complete MVP.
 
+> **Note on player ranking:** The player ranking/leaderboard feature has been implemented (`/api/leaderboard`, Redis sorted sets, `HandCompletedConsumer` updating stats). Tests for it are included throughout each relevant section below.
+
 ---
 
 ## Test Pyramid Overview
 
-```mermaid
-pyramid
 ```
-
-```
-                    ┌──────────────┐
-                    │  Chaos / RES │  ~10 scenarios
-                   ┌┴──────────────┴┐
-                   │  Load (k6)     │  ~8 scripts
-                  ┌┴────────────────┴┐
-                  │  Security        │  ~20 checks
-                 ┌┴──────────────────┴┐
-                 │  End-to-End (Playwright) │  ~15 flows
+                    ┌──────────────────┐
+                    │  Chaos / RES     │  ~12 scenarios
+                   ┌┴──────────────────┴┐
+                   │  Full-Day Sim      │  3 scripts
+                  ┌┴────────────────────┴┐
+                  │  Load (k6)           │  ~8 scripts
+                 ┌┴──────────────────────┴┐
+                 │  Security              │  ~25 checks
                 ┌┴────────────────────────┴┐
-                │  Integration (Testcontainers) │  ~60 tests
-               ┌┴──────────────────────────────┴┐
-               │       Unit (xUnit + Moq)         │  51 ✅ → target 90+
-               └──────────────────────────────────┘
+                │  End-to-End (Playwright)  │  ~20 flows
+               ┌┴──────────────────────────┴┐
+               │  Integration (Testcontainers) │  ~65 tests
+              ┌┴──────────────────────────────┴┐
+              │       Unit (xUnit + Moq)         │  51 ✅ → target 100+
+              └──────────────────────────────────┘
 ```
 
 ---
@@ -574,12 +574,283 @@ tests/
 │   ├── lobby.spec.ts                   # E2E-LB-*
 │   ├── gameplay.spec.ts                # E2E-GP-*
 │   ├── cashier.spec.ts                 # E2E-CA-*
-│   └── simulation.spec.ts              # E2E-SI-*
+│   ├── simulation.spec.ts              # E2E-SI-*
+│   ├── leaderboard.spec.ts             # E2E-RK-*
+│   └── spectator.spec.ts               # E2E-SP-*
 └── load/
     ├── api-baseline.js                 # Load 4.1
     ├── websocket-scale.js              # Load 4.2
     ├── table-scale.js                  # Load 4.3
     ├── db-queries.js                   # Load 4.4
     ├── payment-load.js                 # Load 4.5
-    └── failover.js                     # Load 4.6
+    ├── failover.js                     # Load 4.6
+    └── full-day-simulation.js          # §A Full-Day Simulation
 ```
+
+---
+
+## Appendix A — Full-Day Simulation Test
+
+### A.1 Objective
+
+Compress 24 hours of real poker operations into 30–60 minutes of wall-clock time. During this test a human operator can:
+- Watch tables via the web UI as a **spectator** (unauthenticated or authenticated)
+- Join any table as a **player** alongside bots
+- Monitor the **leaderboard** updating in real-time as hands complete
+- Observe the **simulation dashboard** (hands/min, rake/hr, latency)
+
+### A.2 Speed Settings
+
+| Target duration | SpeedMultiplier | Simulated hours |
+|---|---|---|
+| 30 minutes | 48× | 24 hours |
+| 45 minutes | 32× | 24 hours |
+| 60 minutes | 24× | 24 hours |
+
+At 24×, a 30-second action timer becomes 1.25 seconds. Each table plays ~720 hands/hour (compressed). With 50 tables that is **~17,280 hands in 60 minutes**, approximating a busy casino's daily volume on a single table area.
+
+### A.3 Setup
+
+```bash
+# 1. Start all infrastructure
+cd infra/docker && docker compose up -d
+
+# 2. Run migrations
+dotnet ef database update --project src/backend/Services/Auth/...
+# (repeat for Lobby, Player, Payment)
+
+# 3. Start all backend services
+# (use a process manager or run each in separate terminal)
+dotnet run --project src/backend/Services/Auth/...
+dotnet run --project src/backend/Services/GameEngine/...
+dotnet run --project src/backend/Services/Lobby/...
+dotnet run --project src/backend/Services/Player/...
+dotnet run --project src/backend/Services/Payment/...
+dotnet run --project src/backend/Services/Simulation/...
+dotnet run --project src/backend/Gateway/...
+
+# 4. Start frontend
+cd src/frontend/web && pnpm dev
+
+# 5. Seed tables (create 50 ring tables via admin API)
+curl -X POST http://localhost:5000/api/lobby/tables \
+  -H "Authorization: Bearer <admin-token>" \
+  -d '{"name":"Table 1","tableType":"Ring","smallBlind":50,"bigBlind":100,"minBuyIn":5000,"maxBuyIn":20000,"maxSeats":6}'
+# (repeat × 50)
+
+# 6. Start full-day simulation
+curl -X POST http://localhost:5006/api/simulation/start \
+  -H "Content-Type: application/json" \
+  -d '{"tableCount":50,"botsPerTable":5,"speedMultiplier":24,"fullDayMode":true,"fullDayHours":24}'
+```
+
+### A.4 Spectator & Human Player Access
+
+**As spectator (web UI):**
+1. Open `http://localhost:5173/lobby`
+2. Click any table → navigates to `/table/:id`
+3. Invoke `JoinAsSpectator(tableId)` via SignalR — receives all events except hole cards
+4. Observe: `StreetAdvanced`, `PlayerActed`, `PotUpdated`, `HandComplete` events update the UI in real-time
+
+**As a player alongside bots:**
+1. Register an account at `/login`
+2. Open lobby, click "Join" on a table with available seats
+3. The seat is claimed; bots continue on remaining seats
+4. Submit actions via the BettingControls UI
+
+**Leaderboard during simulation:**
+1. Navigate to `/leaderboard` — updates every 30s from Redis sorted sets
+2. Observe player rankings updating as hands complete
+
+### A.5 Pass Criteria for Full-Day Test
+
+| Metric | Pass Threshold | Measurement |
+|---|---|---|
+| Simulation completes without crash | Required | No unhandled exceptions in any service log |
+| Total hands completed | ≥ 15,000 (50 tables × 720/hr × 0.5 hr) | `GET /api/simulation/metrics` → `handsCompleted` |
+| P99 action latency throughout | < 500ms (at 24× speed) | Prometheus histogram or Grafana |
+| Chip conservation across all tables | Zero discrepancies | `GameIntegrityVerifier` logs — 0 violations |
+| No duplicate cards dealt | Zero violations | `GameIntegrityVerifier` logs — 0 violations |
+| Leaderboard populates | ≥ 20 ranked players | `GET /api/leaderboard?metric=HandsPlayed` returns ≥ 20 entries |
+| Leaderboard win rates plausible | –10 to +20 BB/100 | No player shows ±500 BB/100 (flags bug) |
+| Human player can participate | No connection drops | Join table, play 5 hands, observe correct state |
+| Spectator receives all board events | No missed events | Playwright script on spectator connection; assert each `StreetAdvanced` |
+| Kafka consumer lag stays low | < 5,000 messages at peak | Kafka UI at `localhost:8090` |
+| Memory stable over run | < 10% growth | Grafana dotnet runtime metrics |
+
+### A.6 Automated Assertions (Playwright script: `full-day-sim.spec.ts`)
+
+```typescript
+// tests/e2e/full-day-sim.spec.ts
+test('Full-day simulation completes with no integrity violations', async ({ page }) => {
+  // 1. Start simulation
+  await api.post('/api/simulation/start', { tableCount: 50, botsPerTable: 5,
+                                             speedMultiplier: 24, fullDayMode: true });
+  // 2. Connect as spectator to table 1
+  await page.goto('http://localhost:5173/table/TABLE_ID_1');
+  await signalR.invoke('JoinAsSpectator', 'TABLE_ID_1');
+
+  // 3. Wait for compressed 24h (60 min wall time) or early-exit hook
+  await page.waitForTimeout(60 * 60 * 1000); // 60 min
+
+  // 4. Assert metrics
+  const metrics = await api.get('/api/simulation/metrics');
+  expect(metrics.handsCompleted).toBeGreaterThan(15_000);
+  expect(metrics.avgActionLatencyMs).toBeLessThan(500);
+
+  // 5. Assert integrity (zero violations logged)
+  const logs = await getLogs('game-engine');
+  expect(logs.filter(l => l.includes('INTEGRITY VIOLATION'))).toHaveLength(0);
+
+  // 6. Assert leaderboard
+  const board = await api.get('/api/leaderboard?metric=HandsPlayed&limit=50');
+  expect(board.entries.length).toBeGreaterThan(20);
+});
+```
+
+---
+
+## Appendix B — Game Engine Fault-Proof & Integrity Tests
+
+The game engine manages real money equivalent (chips). These tests verify it contains **no mathematical bugs, no unfair randomness, and no backdoors**. They form the foundation of player trust.
+
+### B.1 Unit: `GameIntegrityVerifier` Tests
+
+Add to `PokerPlatform.GameEngine.Tests`:
+
+| Test ID | Test | What It Proves |
+|---|---|---|
+| INT-01 | `ChipConservation_HoldsAcross100Hands` | Total chips in = total chips out − rake, every hand |
+| INT-02 | `NoDuplicateCards_AcrossFullDeck` | No card appears twice in hole + community cards |
+| INT-03 | `PotBalance_MatchesSumOfBets` | Claimed pot == sum of `seat.CurrentBet` |
+| INT-04 | `WinningsCannotExceedPot` | No player can receive more than the pot they are eligible for |
+| INT-05 | `SidePotWinner_NeverReceivesPotTheyAreNotEligibleFor` | P1 (all-in at 50) cannot win a side pot where P2/P3 contributed extra |
+| INT-06 | `AllIn_Player_ReceivesAtMostTheirCoveredContribution` | All-in player eligible only up to their bet × opponents |
+
+### B.2 Statistical: Deck Fairness (Chi-Squared Test)
+
+**Purpose:** Prove the CSPRNG shuffle produces an unbiased card distribution — no card is dealt more often than others.
+
+**Method (xUnit theory test, N=100,000 shuffles):**
+```
+1. Shuffle deck 100,000 times
+2. Record the position of each card across all shuffles
+3. Chi-squared test: expected frequency = 100,000 ÷ 52
+4. Reject if p-value < 0.001 (1-in-1000 false rejection rate)
+```
+
+| Test ID | Test | Expected |
+|---|---|---|
+| INT-07 | `DeckShuffle_IsStatisticallyUniform_ChiSquared` | p-value ≥ 0.001 — no card position bias |
+| INT-08 | `DeckShuffle_ProducesAllPermutations_NeverSameOrder` | No two of 10,000 shuffles are identical (astronomically improbable with CSPRNG) |
+| INT-09 | `DeckShuffle_UsesCSPRNG_NotSystemRandom` | Verify `RandomNumberGenerator.GetInt32` is called, not `System.Random` |
+
+### B.3 Determinism & Replay
+
+| Test ID | Test | What It Proves |
+|---|---|---|
+| INT-10 | `HandEvaluator_IsDeterministic` | Same 7 cards always produces the same `HandEvaluation` |
+| INT-11 | `HandEvaluator_IsSymmetric_CardOrderDoesNotMatter` | Shuffling the input card list gives the same result |
+| INT-12 | `PotCalculator_IsIdempotent` | Calling Calculate() twice with the same input returns identical pots |
+| INT-13 | `NoPlayerId_DependentBehavior` | Replace all player GUIDs with new random ones — game outcome is statistically unchanged |
+
+### B.4 Edge Cases & Boundary Conditions
+
+| Test ID | Scenario | Expected |
+|---|---|---|
+| INT-14 | 9-way all-in (maximum players) | 1 main + up to 8 side pots; total pot preserved |
+| INT-15 | All players all-in simultaneously | Hand resolves at showdown immediately |
+| INT-16 | Two players with identical best hand | Pot is split exactly equally; remainder (1 cent) given to earliest position |
+| INT-17 | Royal flush beats all other hands | Cannot be beaten; correct winner every time |
+| INT-18 | Minimum valid game (2 players, 2 chips each) | Game completes; blinds posted correctly even if all-in |
+| INT-19 | Raise exactly at minimum raise amount | Accepted; not rejected |
+| INT-20 | Raise one cent below minimum | Rejected with `InvalidAction` |
+
+### B.5 No Backdoors / Special Accounts
+
+| Test ID | Test | What It Proves |
+|---|---|---|
+| INT-21 | `No_PlayerId_Receives_Special_Treatment` | Insert known GUIDs, run 10,000 hands — no GUID wins statistically more than expected |
+| INT-22 | `Game_Engine_Has_No_Admin_Override_For_Cards` | No API endpoint or parameter can force a specific card to be dealt |
+| INT-23 | `Hole_Cards_Not_Logged_In_Cleartext` | Scan service logs after 100 hands — no card values in log output |
+| INT-24 | `Hand_History_Matches_Actual_Play` | Compare recorded `game_actions` against expected sequence from replay |
+
+---
+
+## Appendix C — Player Ranking Tests
+
+### C.1 Unit Tests (add to `Player.Tests`)
+
+| Test ID | Test | Expected |
+|---|---|---|
+| RK-01 | `HandCompleted_UpdatesWinRate_Correctly` | Player who wins 2 BB on a $1/$2 table gets +100 BB/100 for 1 hand |
+| RK-02 | `WinRate_IsRunningAverage_NotReset` | After 100 hands, WinRateBb100 converges correctly |
+| RK-03 | `LeaderboardEntry_Rank1_HasHighestScore` | Top entry has higher score than rank 2 |
+| RK-04 | `PlayerRank_ReturnsNegative1_WhenNotRanked` | New player with no hands returns rank = -1 |
+| RK-05 | `Leaderboard_AllMetrics_ReturnEntries` | WinRateBb100, TotalProfit, HandsPlayed all return valid results |
+
+### C.2 Integration Tests (add to `IntegrationTests`)
+
+| Test ID | Scenario | Steps | Expected |
+|---|---|---|---|
+| RI-01 | Leaderboard updates after hand completes | Complete 10 hands; GET /api/leaderboard | Players appear with non-zero scores |
+| RI-02 | Ranking order is correct | P1 wins 100 hands; P2 wins 10; GET leaderboard | P1 ranks above P2 on TotalProfit |
+| RI-03 | Player's own ranks returned correctly | Register, play 20 hands, GET /api/leaderboard/player/{id} | Correct rank on each metric |
+| RI-04 | Redis leaderboard populated from Kafka consumer | Complete hand, verify Redis sorted set via redis-cli | `ZSCORE leaderboard:HandsPlayed {playerId}` ≥ 1 |
+
+### C.3 E2E Tests (Playwright: `leaderboard.spec.ts`)
+
+| Test ID | Flow | Steps | Expected |
+|---|---|---|---|
+| E2E-RK-01 | Leaderboard page loads | Navigate to /leaderboard | Table shows players with scores |
+| E2E-RK-02 | Tab switching changes metric | Click "Total Profit" | Different ranking order shown |
+| E2E-RK-03 | Rank updates during simulation | Start simulation, observe /leaderboard for 2 min | New entries appear; existing entries change score |
+| E2E-RK-04 | Gold/silver/bronze medals for top 3 | Verify top 3 entries | 🥇🥈🥉 icons present |
+
+---
+
+## Appendix D — Spectator Mode Tests
+
+### D.1 Integration Tests (add to `SignalR` integration tests)
+
+| Test ID | Scenario | Expected |
+|---|---|---|
+| SP-01 | `JoinAsSpectator` receives all board events | `StreetAdvanced`, `PlayerActed`, `HandComplete` all received |
+| SP-02 | Spectator does NOT receive hole cards | `CardsDealt` event not received by spectator connection |
+| SP-03 | Spectator can join without being seated | No seat assignment; `SpectatorJoined` acknowledgement received |
+| SP-04 | Multiple spectators on same table | All spectators receive same broadcast events simultaneously |
+| SP-05 | Spectator can leave and rejoin | `LeaveTable`, then `JoinAsSpectator` again — events resume |
+
+### D.2 E2E Tests (Playwright: `spectator.spec.ts`)
+
+| Test ID | Flow | Steps | Expected |
+|---|---|---|---|
+| E2E-SP-01 | Watch a live hand as spectator | Open table URL without joining; start simulation | Community cards appear as streets advance |
+| E2E-SP-02 | Spectator sees pot accumulate | Observe pot display during active hand | Pot increases after each bet |
+| E2E-SP-03 | Spectator sees hand result | Wait for `HandComplete` | Winner highlighted; pot disappears |
+| E2E-SP-04 | Multiple spectators see same events | Two browsers on same table | Both show identical board state |
+
+---
+
+## 11. Updated Recommended Test Execution Order
+
+```mermaid
+flowchart LR
+    UNIT["1. Unit Tests\n51 → 100+\n~2min"]
+    BUILD["2. CI Build Gates\n~2min"]
+    INTEGRITY["3. Game Integrity\nB.1–B.5\n~5min"]
+    INTEGRATION["4. Integration Tests\nTestcontainers\n~8min"]
+    RANKING["5. Ranking Tests\nC.1–C.2\n~3min"]
+    E2E["6. E2E + Spectator\nPlaywright\n~15min"]
+    FULLDAY["7. Full-Day Simulation\n30–60min\nHuman observation"]
+    PERF["8. Load Tests (k6)\n~45min"]
+    SEC["9. Security Scan\nOWASP ZAP\n~15min"]
+    CHAOS["10. Chaos Tests\nManual / k3d\n~2h"]
+
+    UNIT --> BUILD --> INTEGRITY --> INTEGRATION --> RANKING --> E2E --> FULLDAY --> PERF --> SEC --> CHAOS
+```
+
+**Steps 1–6** run on every pull request.  
+**Step 7** (Full-Day Simulation) runs before each release candidate — human operator required.  
+**Steps 8–9** run nightly and on release candidates.  
+**Step 10** runs manually before major releases.

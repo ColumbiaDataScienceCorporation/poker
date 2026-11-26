@@ -14,6 +14,13 @@ public sealed class TableHub : Hub
         await Groups.AddToGroupAsync(Context.ConnectionId, $"spectators:{tableId}");
     }
 
+    public async Task JoinAsSpectator(string tableId)
+    {
+        // Spectators receive all broadcast events but never ActionRequired hole cards
+        await Groups.AddToGroupAsync(Context.ConnectionId, $"spectators:{tableId}");
+        await Clients.Caller.SendAsync("SpectatorJoined", new { TableId = tableId });
+    }
+
     public async Task LeaveTable(string tableId)
     {
         await Groups.RemoveFromGroupAsync(Context.ConnectionId, $"table:{tableId}");

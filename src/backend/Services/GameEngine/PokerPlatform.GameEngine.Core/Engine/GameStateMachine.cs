@@ -275,7 +275,7 @@ public sealed class GameStateMachine
 
         _status = GameStatus.Complete;
         OnEvent?.Invoke(new GameEvent(GameEventType.HandComplete, TableId, HandNumber,
-            new HandCompletePayload(results.AsReadOnly(), _communityCards.ToArray())));
+            new HandCompletePayload(results.AsReadOnly(), _communityCards.ToArray(), _bigBlind)));
     }
 
     private void AutoFold(SeatState seat)

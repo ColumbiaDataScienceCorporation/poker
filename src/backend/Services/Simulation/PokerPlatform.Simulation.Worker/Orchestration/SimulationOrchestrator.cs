@@ -10,7 +10,11 @@ public sealed record SimulationConfig(
     int    TableCount,
     int    BotsPerTable,
     double SpeedMultiplier  = 1.0,
-    SimulationMode Mode     = SimulationMode.SteadyState
+    SimulationMode Mode     = SimulationMode.SteadyState,
+    // FullDay: compresses 24h of play into SpeedMultiplier×realTime
+    // e.g. SpeedMultiplier=48 → 24h in 30 minutes; =24 → 24h in 60 minutes
+    bool   FullDayMode      = false,
+    int    FullDayHours     = 24
 );
 
 public sealed record SimulationMetrics(

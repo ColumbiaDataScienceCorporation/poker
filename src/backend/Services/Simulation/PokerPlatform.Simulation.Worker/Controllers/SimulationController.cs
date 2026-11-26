@@ -15,10 +15,18 @@ public sealed class SimulationController(SimulationOrchestrator orchestrator) : 
             TableCount:      req.TableCount,
             BotsPerTable:    req.BotsPerTable,
             SpeedMultiplier: req.SpeedMultiplier,
-            Mode:            req.Mode);
+            Mode:            req.Mode,
+            FullDayMode:     req.FullDayMode,
+            FullDayHours:    req.FullDayHours);
 
         await orchestrator.StartAsync(config);
-        return Ok(new { Status = "started", Config = config });
+        double wallMinutes = req.FullDayMode ? req.FullDayHours * 60 / req.SpeedMultiplier : double.PositiveInfinity;
+        return Ok(new
+        {
+            Status              = "started",
+            Config              = config,
+            EstimatedWallMinutes = req.FullDayMode ? wallMinutes : (double?)null
+        });
     }
 
     [HttpPost("stop")]
@@ -33,8 +41,10 @@ public sealed class SimulationController(SimulationOrchestrator orchestrator) : 
 }
 
 public sealed record StartSimulationRequest(
-    int    TableCount     = 10,
-    int    BotsPerTable   = 6,
+    int    TableCount      = 10,
+    int    BotsPerTable    = 6,
     double SpeedMultiplier = 1.0,
-    SimulationMode Mode   = SimulationMode.SteadyState
+    SimulationMode Mode    = SimulationMode.SteadyState,
+    bool   FullDayMode     = false,
+    int    FullDayHours    = 24
 );
