@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: poker-common-config
+  namespace: poker-platform
+data:
+  Jwt__Issuer:   "poker-platform"
+  Jwt__Audience: "poker-platform-clients"
+  ASPNETCORE_ENVIRONMENT: "Production"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: poker-secrets
+  namespace: poker-platform
+type: Opaque
+# Values are base64-encoded placeholders — override with Vault in production
+stringData:
+  jwt-key:            "REPLACE_WITH_STRONG_SECRET_MIN_32_CHARS"
+  postgres-password:  "REPLACE_WITH_POSTGRES_PASSWORD"
+  redis-password:     "REPLACE_WITH_REDIS_PASSWORD"

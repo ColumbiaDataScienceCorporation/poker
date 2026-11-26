@@ -1,0 +1,72 @@
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  namespace: poker-platform
+spec:
+  selector:
+    app: gateway
+  ports:
+  - port: 80
+    targetPort: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: auth
+  namespace: poker-platform
+spec:
+  selector:
+    app: auth
+  ports:
+  - port: 80
+    targetPort: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: game-engine
+  namespace: poker-platform
+spec:
+  selector:
+    app: game-engine
+  ports:
+  - port: 80
+    targetPort: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: lobby
+  namespace: poker-platform
+spec:
+  selector:
+    app: lobby
+  ports:
+  - port: 80
+    targetPort: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: player
+  namespace: poker-platform
+spec:
+  selector:
+    app: player
+  ports:
+  - port: 80
+    targetPort: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: payment
+  namespace: poker-platform
+spec:
+  selector:
+    app: payment
+  ports:
+  - port: 80
+    targetPort: 8080
