@@ -1,16 +1,24 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, Outlet } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { LoginPage }       from './pages/LoginPage';
 import { LobbyPage }       from './pages/LobbyPage';
 import { TablePage }       from './pages/TablePage';
 import { LeaderboardPage } from './pages/LeaderboardPage';
+import { AdminDashboard }  from './pages/AdminDashboard';
+import { NavBar }          from './components/NavBar';
 import { useAuthStore }    from './stores/authStore';
 
 const qc = new QueryClient();
 
-function ProtectedRoute({ children }: { children: React.ReactNode }) {
+function ProtectedLayout() {
   const { isLoggedIn } = useAuthStore();
-  return isLoggedIn ? <>{children}</> : <Navigate to="/login" replace />;
+  if (!isLoggedIn) return <Navigate to="/login" replace />;
+  return (
+    <>
+      <NavBar />
+      <Outlet />
+    </>
+  );
 }
 
 export default function App() {
@@ -18,11 +26,14 @@ export default function App() {
     <QueryClientProvider client={qc}>
       <BrowserRouter>
         <Routes>
-          <Route path="/login"        element={<LoginPage />} />
-          <Route path="/lobby"        element={<ProtectedRoute><LobbyPage /></ProtectedRoute>} />
-          <Route path="/table/:id"    element={<ProtectedRoute><TablePage /></ProtectedRoute>} />
-          <Route path="/leaderboard"  element={<ProtectedRoute><LeaderboardPage /></ProtectedRoute>} />
-          <Route path="*"             element={<Navigate to="/lobby" replace />} />
+          <Route path="/login" element={<LoginPage />} />
+          <Route element={<ProtectedLayout />}>
+            <Route path="/lobby"       element={<LobbyPage />} />
+            <Route path="/table/:id"   element={<TablePage />} />
+            <Route path="/leaderboard" element={<LeaderboardPage />} />
+            <Route path="/admin"       element={<AdminDashboard />} />
+          </Route>
+          <Route path="*" element={<Navigate to="/lobby" replace />} />
         </Routes>
       </BrowserRouter>
     </QueryClientProvider>
