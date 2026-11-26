@@ -6,8 +6,8 @@ Derived from the three relevant job specs (Principal C#.NET, Senior C#.NET, Prin
 
 | Layer | Technology | Rationale |
 |---|---|---|
-| **Backend language** | C# / .NET 10 (LTS) | Mandated by all three C# JDs; .NET 10 is the current LTS release |
-| **Backend framework** | ASP.NET Core 10 | Web API, SignalR, middleware pipeline |
+| **Backend language** | C# / .NET 11 (current) | Mandated by all three C# JDs; .NET 11 is the current release (Nov 2026) |
+| **Backend framework** | ASP.NET Core 11 | Web API, SignalR, middleware pipeline |
 | **API styles** | REST + GraphQL (Hot Chocolate) | JDs specify both REST APIs and GraphQL integration experience |
 | **Real-time transport** | ASP.NET Core SignalR over WebSockets | Native .NET, horizontal scale via Redis backplane |
 | **Frontend web** | React 18 + TypeScript + Vite | JD specifies React, TypeScript/JavaScript proficiency |
