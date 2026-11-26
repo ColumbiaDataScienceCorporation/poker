@@ -2,9 +2,23 @@
 
 Traces every functional requirement from the implementation plan to a specific test. Organised by layer — unit → integration → end-to-end → load → security → chaos.
 
-**Current baseline:** 51 unit tests passing across 5 projects. This plan defines the full test suite needed to verify the complete MVP.
+**Current status (2026-11-26):**
+
+| Layer | Location | Tests | Status |
+|---|---|---|---|
+| Unit | `src/backend/**/*.Tests/` | **172** (57 GameEngine, 14 Auth, 5 Lobby, 24 Payment, 15 Player, 15 Simulation) | ✅ All passing |
+| Integration | `src/backend/Tests/PokerPlatform.IntegrationTests/` | 11 (Auth AI-01..04, Lobby LI-01..04, Payment PI-01..05) | ⚡ Needs Docker (Testcontainers) |
+| E2E | `tests/e2e/` | 15 (auth, lobby, admin/leaderboard specs) | ⚡ Needs full stack running |
+| Load | `tests/load/` | 4 scripts (api-baseline, websocket-scale, table-scale, full-day-simulation) | ⚡ Needs full stack + k6 |
+| Security | Manual + OWASP ZAP | 22 checks | 📋 Manual procedure |
+| Simulation verification | `Simulation.Tests` | 7 (SV-01..08) | ✅ Passing |
+| Chaos | Manual k3d | 12 scenarios | 📋 Manual procedure |
 
 > **Note on player ranking:** The player ranking/leaderboard feature has been implemented (`/api/leaderboard`, Redis sorted sets, `HandCompletedConsumer` updating stats). Tests for it are included throughout each relevant section below.
+>
+> **Note on Admin Dashboard:** The admin dashboard (`/admin`) is implemented with simulation controls and service health monitoring. E2E tests are in `tests/e2e/admin.spec.ts`.
+>
+> **Note on operational scripts:** `scripts/` contains start/stop/health-check/reset/seed-tables/run-simulation scripts for local dev operations.
 
 ---
 

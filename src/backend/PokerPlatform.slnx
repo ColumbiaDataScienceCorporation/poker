@@ -37,4 +37,7 @@
     <Project Path="Shared/PokerPlatform.Domain/PokerPlatform.Domain.csproj" />
     <Project Path="Shared/PokerPlatform.Infrastructure/PokerPlatform.Infrastructure.csproj" />
   </Folder>
+  <Folder Name="/Tests/">
+    <Project Path="Tests/PokerPlatform.IntegrationTests/PokerPlatform.IntegrationTests.csproj" />
+  </Folder>
 </Solution>
