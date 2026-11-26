@@ -52,9 +52,13 @@ public sealed class BotPlayer(BotProfileConfig profile, Guid playerId)
     public async Task<(ActionType Action, long Amount)> DecideActionAsync(
         ActionType[] validActions, long callAmount, long minRaise, long maxRaise,
         double handStrength, // 0–1 estimate
+        double speedMultiplier = 1.0,
         CancellationToken ct = default)
     {
-        int delay = Random.Shared.Next(Profile.ActionDelayMinMs, Profile.ActionDelayMaxMs);
+        // Scale delays down proportionally so hands complete at the compressed speed
+        int minDelay = Math.Max(1, (int)(Profile.ActionDelayMinMs / speedMultiplier));
+        int maxDelay = Math.Max(minDelay, (int)(Profile.ActionDelayMaxMs / speedMultiplier));
+        int delay = Random.Shared.Next(minDelay, maxDelay);
         await Task.Delay(delay, ct);
 
         // Probabilistic decision based on profile + hand strength

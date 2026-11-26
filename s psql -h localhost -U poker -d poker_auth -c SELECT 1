@@ -1,0 +1,13 @@
+                                                List of databases
+     Name      | Owner | Encoding | Locale Provider | Collate |  Ctype  | Locale | ICU Rules | Access privileges 
+---------------+-------+----------+-----------------+---------+---------+--------+-----------+-------------------
+ poker_auth    | poker | UTF8     | libc            | C.UTF-8 | C.UTF-8 |        |           | =Tc/poker        +
+               |       |          |                 |         |         |        |           | poker=CTc/poker
+ poker_lobby   | poker | UTF8     | libc            | C.UTF-8 | C.UTF-8 |        |           | =Tc/poker        +
+               |       |          |                 |         |         |        |           | poker=CTc/poker
+ poker_payment | poker | UTF8     | libc            | C.UTF-8 | C.UTF-8 |        |           | =Tc/poker        +
+               |       |          |                 |         |         |        |           | poker=CTc/poker
+ poker_player  | poker | UTF8     | libc            | C.UTF-8 | C.UTF-8 |        |           | =Tc/poker        +
+               |       |          |                 |         |         |        |           | poker=CTc/poker
+(4 rows)
+

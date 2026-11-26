@@ -70,23 +70,8 @@ services:
     ports:
       - "8090:8080"
 
-  minio:
-    image: minio/minio:latest
-    container_name: poker_minio
-    command: server /data --console-address ":9001"
-    environment:
-      MINIO_ROOT_USER: poker_minio
-      MINIO_ROOT_PASSWORD: poker_minio_dev_pass
-    volumes:
-      - minio_data:/data
-    ports:
-      - "9000:9000"
-      - "9001:9001"
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
+  # minio: disabled — requires authenticated registry access; re-enable with docker login
+  # To use MinIO for hand history: docker pull minio/minio after authenticating
 
   vault:
     image: hashicorp/vault:latest
@@ -131,5 +116,4 @@ volumes:
   postgres_data:
   redis_data:
   kafka_data:
-  minio_data:
   grafana_data:

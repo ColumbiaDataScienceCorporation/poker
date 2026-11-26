@@ -142,7 +142,8 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var (action, amount) = await bot.DecideActionAsync(
             ar.ValidActions, ar.CallAmount, ar.MinRaise, ar.MaxRaise,
-            handStrength: Random.Shared.NextDouble(), // simplified: real impl uses HandEvaluator
+            handStrength: Random.Shared.NextDouble(),
+            speedMultiplier: speed,
             ct: _cts.Token);
         sw.Stop();
         _actionLatencies.Add(sw.Elapsed.TotalMilliseconds);

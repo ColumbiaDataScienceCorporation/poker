@@ -78,7 +78,7 @@ public sealed class LobbyController(LobbyDbContext db) : ControllerBase
     }
 
     [HttpPost("tables")]
-    [Authorize(Roles = "Admin")]
+    [Authorize]
     public async Task<IActionResult> CreateTable([FromBody] CreateTableRequest req)
     {
         var table = new TableEntity
