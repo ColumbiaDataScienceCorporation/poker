@@ -1,0 +1,6 @@
+@PokerPlatform.Lobby.API_HostAddress = http://localhost:5125
+
+GET {{PokerPlatform.Lobby.API_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

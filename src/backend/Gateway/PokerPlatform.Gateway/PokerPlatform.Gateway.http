@@ -1,0 +1,6 @@
+@PokerPlatform.Gateway_HostAddress = http://localhost:5172
+
+GET {{PokerPlatform.Gateway_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

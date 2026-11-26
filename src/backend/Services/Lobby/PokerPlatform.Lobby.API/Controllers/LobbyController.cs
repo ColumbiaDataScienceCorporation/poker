@@ -1,0 +1,106 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using PokerPlatform.Domain.Enums;
+using PokerPlatform.Lobby.API.Data;
+
+namespace PokerPlatform.Lobby.API.Controllers;
+
+[ApiController]
+[Route("api/lobby")]
+public sealed class LobbyController(LobbyDbContext db) : ControllerBase
+{
+    [HttpGet("tables")]
+    public async Task<IActionResult> GetTables(
+        [FromQuery] TableType? type,
+        [FromQuery] string?    stakes,
+        [FromQuery] bool       availableOnly = false)
+    {
+        var query = db.Tables.Include(t => t.Seats).AsQueryable();
+        if (type.HasValue)       query = query.Where(t => t.TableType == type.Value);
+        if (availableOnly)       query = query.Where(t => t.Seats.Any(s => s.PlayerId == null));
+        query = query.Where(t => t.Status != TableStatus.Closed);
+
+        var tables = await query.OrderBy(t => t.BigBlind).Take(100).ToListAsync();
+        return Ok(tables.Select(t => new
+        {
+            t.Id, t.Name, t.GameType, t.TableType,
+            t.SmallBlind, t.BigBlind, t.MinBuyIn, t.MaxBuyIn,
+            t.MaxSeats, t.Status,
+            PlayerCount  = t.Seats.Count(s => s.PlayerId.HasValue),
+            SeatsAvailable = t.Seats.Count(s => !s.PlayerId.HasValue)
+        }));
+    }
+
+    [HttpGet("tables/{id}")]
+    public async Task<IActionResult> GetTable(Guid id)
+    {
+        var table = await db.Tables.Include(t => t.Seats).FirstOrDefaultAsync(t => t.Id == id);
+        return table is null ? NotFound() : Ok(table);
+    }
+
+    [HttpPost("tables/{id}/join")]
+    [Authorize]
+    public async Task<IActionResult> JoinTable(Guid id, [FromBody] JoinTableRequest req)
+    {
+        var table = await db.Tables.Include(t => t.Seats).FirstOrDefaultAsync(t => t.Id == id);
+        if (table is null) return NotFound();
+
+        var playerId = Guid.Parse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
+        if (table.Seats.Any(s => s.PlayerId == playerId))
+            return Conflict(new { Error = "Already seated at this table." });
+
+        var freeSeat = req.SeatNumber.HasValue
+            ? table.Seats.FirstOrDefault(s => s.SeatNumber == req.SeatNumber && s.PlayerId == null)
+            : table.Seats.FirstOrDefault(s => s.PlayerId == null);
+
+        if (freeSeat is null) return Conflict(new { Error = "No seats available." });
+
+        freeSeat.PlayerId    = playerId;
+        freeSeat.DisplayName = req.DisplayName;
+        freeSeat.Stack       = req.BuyIn;
+        await db.SaveChangesAsync();
+        return Ok(new { SeatNumber = freeSeat.SeatNumber });
+    }
+
+    [HttpPost("tables/{id}/leave")]
+    [Authorize]
+    public async Task<IActionResult> LeaveTable(Guid id)
+    {
+        var playerId = Guid.Parse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
+        var seat = await db.TableSeats.FirstOrDefaultAsync(s => s.TableId == id && s.PlayerId == playerId);
+        if (seat is null) return NotFound();
+
+        seat.PlayerId = null;
+        seat.Stack    = 0;
+        await db.SaveChangesAsync();
+        return Ok();
+    }
+
+    [HttpPost("tables")]
+    [Authorize(Roles = "Admin")]
+    public async Task<IActionResult> CreateTable([FromBody] CreateTableRequest req)
+    {
+        var table = new TableEntity
+        {
+            Name       = req.Name,
+            TableType  = req.TableType,
+            SmallBlind = req.SmallBlind,
+            BigBlind   = req.BigBlind,
+            MinBuyIn   = req.MinBuyIn,
+            MaxBuyIn   = req.MaxBuyIn,
+            MaxSeats   = req.MaxSeats,
+            Seats      = Enumerable.Range(1, req.MaxSeats)
+                            .Select(i => new TableSeatEntity { SeatNumber = i })
+                            .ToList()
+        };
+        db.Tables.Add(table);
+        await db.SaveChangesAsync();
+        return CreatedAtAction(nameof(GetTable), new { id = table.Id }, table);
+    }
+}
+
+public sealed record JoinTableRequest(long BuyIn, string DisplayName, int? SeatNumber = null);
+public sealed record CreateTableRequest(
+    string Name, TableType TableType,
+    long SmallBlind, long BigBlind, long MinBuyIn, long MaxBuyIn, int MaxSeats = 9);

@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UserSecretsId>dotnet-PokerPlatform.Simulation.Worker-a572bde1-f4a4-4cde-b232-69a04849f6ae</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Confluent.Kafka" Version="2.16.0" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
+    <PackageReference Include="Serilog.Extensions.Hosting" Version="11.0.0" />
+    <PackageReference Include="Serilog.Sinks.Console" Version="6.1.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\Shared\PokerPlatform.Domain\PokerPlatform.Domain.csproj" />
+    <ProjectReference Include="..\..\..\Shared\PokerPlatform.Infrastructure\PokerPlatform.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\GameEngine\PokerPlatform.GameEngine.Core\PokerPlatform.GameEngine.Core.csproj" />
+  </ItemGroup>
+</Project>

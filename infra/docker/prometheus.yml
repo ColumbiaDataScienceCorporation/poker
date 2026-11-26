@@ -1,0 +1,19 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: poker-auth
+    static_configs:
+      - targets: ['host.docker.internal:5001']
+  - job_name: poker-game-engine
+    static_configs:
+      - targets: ['host.docker.internal:5002']
+  - job_name: poker-lobby
+    static_configs:
+      - targets: ['host.docker.internal:5003']
+  - job_name: poker-player
+    static_configs:
+      - targets: ['host.docker.internal:5004']
+  - job_name: poker-payment
+    static_configs:
+      - targets: ['host.docker.internal:5005']

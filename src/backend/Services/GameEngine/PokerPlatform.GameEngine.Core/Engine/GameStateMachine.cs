@@ -1,0 +1,342 @@
+using PokerPlatform.Domain.Cards;
+using PokerPlatform.Domain.Enums;
+using PokerPlatform.GameEngine.Core.Engine;
+using PokerPlatform.GameEngine.Core.Models;
+
+namespace PokerPlatform.GameEngine.Core.Engine;
+
+public sealed class GameStateMachine
+{
+    private readonly Deck            _deck            = new();
+    private readonly HandEvaluator   _evaluator       = new();
+    private readonly List<SeatState> _seats;
+    private readonly long            _smallBlind;
+    private readonly long            _bigBlind;
+    private readonly TimeSpan        _actionTimeout;
+
+    private List<Card>  _communityCards = [];
+    private Dictionary<Guid, Card[]> _holeCards = [];
+    private int         _dealerIndex;
+    private int         _actionIndex;
+    private long        _currentBet;
+    private long        _lastRaiseIncrement;
+    private GameStatus  _status = GameStatus.Waiting;
+    private DateTimeOffset _actionDeadline;
+
+    public GameStatus Status    => _status;
+    public Guid       TableId   { get; }
+    public long       HandNumber { get; private set; }
+
+    public event Action<GameEvent>? OnEvent;
+
+    public GameStateMachine(
+        Guid tableId,
+        IEnumerable<SeatState> seats,
+        long smallBlind,
+        long bigBlind,
+        TimeSpan? actionTimeout = null)
+    {
+        TableId        = tableId;
+        _seats         = seats.ToList();
+        _smallBlind    = smallBlind;
+        _bigBlind      = bigBlind;
+        _actionTimeout = actionTimeout ?? TimeSpan.FromSeconds(30);
+    }
+
+    public void StartHand(int dealerSeatIndex)
+    {
+        if (_seats.Count(s => !s.IsSittingOut && s.Stack > 0) < 2)
+            throw new InvalidOperationException("Need at least 2 active players.");
+
+        HandNumber++;
+        _deck.Shuffle();
+        _communityCards  = [];
+        _holeCards       = [];
+        _dealerIndex     = dealerSeatIndex;
+        _currentBet      = 0;
+        _lastRaiseIncrement = _bigBlind;
+
+        foreach (var s in _seats)
+        {
+            s.CurrentBet = 0;
+            s.IsFolded   = false;
+            s.IsAllIn    = false;
+        }
+
+        PostBlinds();
+        DealHoleCards();
+        _status = GameStatus.PreFlop;
+        _actionIndex = GetNextActiveIndex(GetIndex("UTG"));
+        PublishActionRequired();
+    }
+
+    public ActionResult ApplyAction(Guid playerId, ActionType action, long amount = 0)
+    {
+        var seat = _seats.FirstOrDefault(s => s.PlayerId == playerId)
+                   ?? throw new InvalidOperationException("Player not at this table.");
+
+        if (_seats[_actionIndex].PlayerId != playerId)
+            return ActionResult.NotYourTurn;
+
+        if (DateTimeOffset.UtcNow > _actionDeadline)
+        {
+            AutoFold(seat);
+            return ActionResult.TimedOut;
+        }
+
+        switch (action)
+        {
+            case ActionType.Fold:
+                seat.IsFolded = true;
+                break;
+
+            case ActionType.Check:
+                if (_currentBet > seat.CurrentBet)
+                    return ActionResult.InvalidAction;
+                break;
+
+            case ActionType.Call:
+                long callAmount = Math.Min(_currentBet - seat.CurrentBet, seat.Stack);
+                seat.Stack      -= callAmount;
+                seat.CurrentBet += callAmount;
+                if (seat.Stack == 0) seat.IsAllIn = true;
+                break;
+
+            case ActionType.Raise:
+                long minRaise = _currentBet + _lastRaiseIncrement;
+                if (amount < minRaise && amount < seat.Stack + seat.CurrentBet)
+                    return ActionResult.InvalidAction;
+                long raiseTotal = Math.Min(amount, seat.Stack + seat.CurrentBet);
+                _lastRaiseIncrement = raiseTotal - _currentBet;
+                _currentBet         = raiseTotal;
+                seat.Stack         -= raiseTotal - seat.CurrentBet;
+                seat.CurrentBet     = raiseTotal;
+                if (seat.Stack == 0) seat.IsAllIn = true;
+                break;
+
+            case ActionType.AllIn:
+                long allInTotal = seat.Stack + seat.CurrentBet;
+                if (allInTotal > _currentBet)
+                {
+                    _lastRaiseIncrement = allInTotal - _currentBet;
+                    _currentBet         = allInTotal;
+                }
+                seat.CurrentBet += seat.Stack;
+                seat.Stack       = 0;
+                seat.IsAllIn     = true;
+                break;
+        }
+
+        OnEvent?.Invoke(new GameEvent(GameEventType.PlayerActed, TableId, HandNumber,
+            new PlayerActedPayload(playerId, action, amount, _status)));
+
+        AdvanceAction();
+        return ActionResult.Ok;
+    }
+
+    private void PostBlinds()
+    {
+        int sbIndex = GetNextActiveIndex(_dealerIndex);
+        int bbIndex = GetNextActiveIndex(sbIndex);
+
+        PostBlind(_seats[sbIndex], _smallBlind);
+        PostBlind(_seats[bbIndex], _bigBlind);
+        _currentBet         = _bigBlind;
+        _lastRaiseIncrement = _bigBlind;
+    }
+
+    private void PostBlind(SeatState seat, long amount)
+    {
+        long post       = Math.Min(amount, seat.Stack);
+        seat.Stack     -= post;
+        seat.CurrentBet = post;
+        if (seat.Stack == 0) seat.IsAllIn = true;
+    }
+
+    private void DealHoleCards()
+    {
+        foreach (var seat in ActiveSeats())
+            _holeCards[seat.PlayerId] = [_deck.Deal(), _deck.Deal()];
+
+        OnEvent?.Invoke(new GameEvent(GameEventType.HoleCardsDealt, TableId, HandNumber,
+            new HoleCardsDealtPayload(_holeCards.AsReadOnly())));
+    }
+
+    private void AdvanceAction()
+    {
+        int next = GetNextActiveIndex(_actionIndex);
+
+        // Check if betting round is complete (everyone has acted and matched the bet)
+        if (IsRoundComplete())
+        {
+            AdvanceStreet();
+            return;
+        }
+
+        _actionIndex = next;
+        PublishActionRequired();
+    }
+
+    private bool IsRoundComplete()
+    {
+        var active = ActiveSeats().Where(s => !s.IsAllIn).ToList();
+        if (active.Count == 0) return true;
+        return active.All(s => s.CurrentBet == _currentBet);
+    }
+
+    private void AdvanceStreet()
+    {
+        // Reset bets for next street
+        foreach (var s in _seats) s.CurrentBet = 0;
+        _currentBet         = 0;
+        _lastRaiseIncrement = _bigBlind;
+
+        // If only one player left, end immediately
+        if (ActiveSeats().Count() <= 1)
+        {
+            Showdown();
+            return;
+        }
+
+        switch (_status)
+        {
+            case GameStatus.PreFlop:
+                _deck.Burn();
+                _communityCards.AddRange([_deck.Deal(), _deck.Deal(), _deck.Deal()]);
+                _status = GameStatus.Flop;
+                break;
+            case GameStatus.Flop:
+                _deck.Burn();
+                _communityCards.Add(_deck.Deal());
+                _status = GameStatus.Turn;
+                break;
+            case GameStatus.Turn:
+                _deck.Burn();
+                _communityCards.Add(_deck.Deal());
+                _status = GameStatus.River;
+                break;
+            case GameStatus.River:
+                Showdown();
+                return;
+        }
+
+        OnEvent?.Invoke(new GameEvent(GameEventType.StreetAdvanced, TableId, HandNumber,
+            new StreetAdvancedPayload(_status, _communityCards.ToArray())));
+
+        _actionIndex = GetNextActiveIndex(_dealerIndex);
+        PublishActionRequired();
+    }
+
+    private void Showdown()
+    {
+        _status = GameStatus.Showdown;
+        var activePlayers = ActiveSeats().ToList();
+        var pots          = PotCalculator.Calculate(_seats);
+        var results       = new List<HandResult>();
+
+        foreach (var pot in pots)
+        {
+            var contenders = pot.EligiblePlayers
+                .Select(id => activePlayers.FirstOrDefault(s => s.PlayerId == id))
+                .Where(s => s != null)
+                .ToList();
+
+            if (contenders.Count == 1)
+            {
+                var winner = contenders[0]!;
+                winner.Stack += pot.Amount;
+                results.Add(new HandResult(winner.PlayerId, pot.Amount, null, true));
+                continue;
+            }
+
+            // Find best hand among contenders
+            var evaluations = contenders.Select(s => new
+            {
+                Seat = s!,
+                Eval = _evaluator.Evaluate([.._holeCards[s!.PlayerId], .._communityCards])
+            }).ToList();
+
+            var best     = evaluations.Max(e => e.Eval);
+            var winners  = evaluations.Where(e => e.Eval.CompareTo(best) == 0).ToList();
+            long share   = pot.Amount / winners.Count;
+            long leftover = pot.Amount % winners.Count;
+
+            for (int i = 0; i < winners.Count; i++)
+            {
+                long award = share + (i == 0 ? leftover : 0);
+                winners[i].Seat.Stack += award;
+                results.Add(new HandResult(winners[i].Seat.PlayerId, award, winners[i].Eval.Rank, true));
+            }
+
+            // Losers
+            foreach (var e in evaluations.Where(e => e.Eval.CompareTo(best) < 0))
+                results.Add(new HandResult(e.Seat.PlayerId, 0, e.Eval.Rank, false));
+        }
+
+        _status = GameStatus.Complete;
+        OnEvent?.Invoke(new GameEvent(GameEventType.HandComplete, TableId, HandNumber,
+            new HandCompletePayload(results.AsReadOnly(), _communityCards.ToArray())));
+    }
+
+    private void AutoFold(SeatState seat)
+    {
+        seat.IsFolded = true;
+        OnEvent?.Invoke(new GameEvent(GameEventType.PlayerActed, TableId, HandNumber,
+            new PlayerActedPayload(seat.PlayerId, ActionType.Fold, 0L, _status, AutoFolded: true)));
+        AdvanceAction();
+    }
+
+    private void PublishActionRequired()
+    {
+        _actionDeadline = DateTimeOffset.UtcNow.Add(_actionTimeout);
+        var seat        = _seats[_actionIndex];
+        var validActions = GetValidActions(seat);
+
+        OnEvent?.Invoke(new GameEvent(GameEventType.ActionRequired, TableId, HandNumber,
+            new ActionRequiredPayload(
+                PlayerId:     seat.PlayerId,
+                ValidActions: validActions,
+                CallAmount:   Math.Min(_currentBet - seat.CurrentBet, seat.Stack),
+                MinRaise:     _currentBet + _lastRaiseIncrement,
+                MaxRaise:     seat.Stack + seat.CurrentBet,
+                TimeoutAt:    _actionDeadline
+            )));
+    }
+
+    private ActionType[] GetValidActions(SeatState seat)
+    {
+        var actions = new List<ActionType> { ActionType.Fold, ActionType.AllIn };
+        if (_currentBet == seat.CurrentBet) actions.Add(ActionType.Check);
+        else                                actions.Add(ActionType.Call);
+        if (seat.Stack > _currentBet - seat.CurrentBet + _lastRaiseIncrement)
+            actions.Add(ActionType.Raise);
+        return [.. actions];
+    }
+
+    private IEnumerable<SeatState> ActiveSeats() =>
+        _seats.Where(s => !s.IsFolded && !s.IsSittingOut && (s.Stack > 0 || s.IsAllIn));
+
+    private int GetNextActiveIndex(int from)
+    {
+        int i = (from + 1) % _seats.Count;
+        while (i != from)
+        {
+            if (!_seats[i].IsFolded && !_seats[i].IsSittingOut && (_seats[i].Stack > 0 || _seats[i].IsAllIn))
+                return i;
+            i = (i + 1) % _seats.Count;
+        }
+        return from;
+    }
+
+    private int GetIndex(string position) => _dealerIndex; // simplified; full position mapping omitted
+}
+
+public enum ActionResult { Ok, NotYourTurn, InvalidAction, TimedOut }
+
+public enum GameEventType
+{
+    HoleCardsDealt, StreetAdvanced, PlayerActed, ActionRequired, PotUpdated, HandComplete
+}
+
+public sealed record GameEvent(GameEventType Type, Guid TableId, long HandNumber, object Payload);
+public sealed record HandResult(Guid PlayerId, long NetAmount, Domain.Enums.HandRank? HandRank, bool IsWinner);
