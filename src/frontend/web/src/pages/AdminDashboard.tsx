@@ -19,15 +19,17 @@ interface ServiceHealth {
 }
 
 const SERVICES: ServiceHealth[] = [
-  { name: 'Auth',       url: 'http://localhost:5001', port: 5001 },
-  { name: 'GameEngine', url: 'http://localhost:5002', port: 5002 },
-  { name: 'Lobby',      url: 'http://localhost:5003', port: 5003 },
-  { name: 'Player',     url: 'http://localhost:5004', port: 5004 },
-  { name: 'Payment',    url: 'http://localhost:5005', port: 5005 },
-  { name: 'Simulation', url: 'http://localhost:5006', port: 5006 },
+  { name: 'Auth',       url: '/health/5001', port: 5001 },
+  { name: 'GameEngine', url: '/health/5002', port: 5002 },
+  { name: 'Lobby',      url: '/health/5003', port: 5003 },
+  { name: 'Player',     url: '/health/5004', port: 5004 },
+  { name: 'Payment',    url: '/health/5005', port: 5005 },
+  { name: 'Simulation', url: '/health/5006', port: 5006 },
 ];
 
 // ── Admin Dashboard ───────────────────────────────────────────────────────────
+
+const MODE_MAP: Record<string, number> = { SteadyState: 1, Warmup: 0, Spike: 2, Drain: 3, Chaos: 4 };
 
 export function AdminDashboard() {
   const qc = useQueryClient();
@@ -41,24 +43,23 @@ export function AdminDashboard() {
   // Live metrics polling
   const { data: metrics } = useQuery<SimMetrics>({
     queryKey: ['sim-metrics'],
-    queryFn:  () => api.get('http://localhost:5006/api/simulation/metrics').then(r => r.data),
+    queryFn:  () => api.get('/sim/metrics').then(r => r.data), // proxied → :5006
     refetchInterval: 3000,
     retry: false,
   });
 
-  // Service health checks
   const healthQueries = SERVICES.map(svc => ({
     svc,
-    ok: useServiceHealth(`${svc.url}/health/live`),
+    ok: useServiceHealth(svc.url), // proxy rewrites /health/5001 → :500X/health/live
   }));
 
   // Simulation mutations
   const startSim = useMutation({
-    mutationFn: () => api.post('http://localhost:5006/api/simulation/start', simConfig),
+    mutationFn: () => api.post('/sim/start', { ...simConfig, mode: MODE_MAP[simConfig.mode] ?? 1 }), // proxied → :5006
     onSuccess:  () => qc.invalidateQueries({ queryKey: ['sim-metrics'] }),
   });
   const stopSim = useMutation({
-    mutationFn: () => api.post('http://localhost:5006/api/simulation/stop'),
+    mutationFn: () => api.post('/sim/stop'),
     onSuccess:  () => qc.invalidateQueries({ queryKey: ['sim-metrics'] }),
   });
 
@@ -200,7 +201,9 @@ function NumberInput({ label, value, min, max, onChange }:
 function useServiceHealth(url: string): boolean {
   const [ok, setOk] = useState(false);
   useEffect(() => {
-    const check = () => fetch(url, { signal: AbortSignal.timeout(2000) })
+    // Use fetch with relative URL so Vite proxy routes it through WSL2
+    const relUrl = url.replace(/^https?:\/\/localhost:\d+/, '');
+    const check = () => fetch(relUrl, { signal: AbortSignal.timeout(2000) })
       .then(r => setOk(r.ok)).catch(() => setOk(false));
     check();
     const id = setInterval(check, 10_000);

@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import * as signalR from '@microsoft/signalr';
 import { useTableStore } from '../stores/tableStore';
 
-const GAME_ENGINE_URL = import.meta.env.VITE_GAME_ENGINE_URL ?? 'http://localhost:5002';
+const GAME_ENGINE_URL = ''; // Vite proxies /hubs → game-engine:5002
 
 export function useTableHub(tableId: string | null) {
   const connectionRef = useRef<signalR.HubConnection | null>(null);

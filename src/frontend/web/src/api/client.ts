@@ -1,6 +1,6 @@
 import axios from 'axios';
 
-const api = axios.create({ baseURL: import.meta.env.VITE_API_URL ?? 'http://localhost:5000' });
+const api = axios.create({ baseURL: '' }); // relative — Vite proxies /api → gateway:5000
 
 // Attach JWT from localStorage to every request
 api.interceptors.request.use(cfg => {
