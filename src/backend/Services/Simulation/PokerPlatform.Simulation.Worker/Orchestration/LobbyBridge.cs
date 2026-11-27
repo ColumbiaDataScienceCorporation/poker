@@ -1,0 +1,78 @@
+using System.Net.Http.Json;
+using System.Text.Json;
+
+namespace PokerPlatform.Simulation.Worker.Orchestration;
+
+// Bridges simulation bots into the live lobby: registers bot accounts, joins lobby
+// tables, and returns a mapping of lobbyTableId → buyIn for game state machines.
+public sealed class LobbyBridge(IHttpClientFactory httpFactory, IConfiguration config, ILogger<LobbyBridge> logger)
+{
+    private readonly string _authUrl  = config["ServiceUrls:Auth"]  ?? "http://localhost:5001";
+    private readonly string _lobbyUrl = config["ServiceUrls:Lobby"] ?? "http://localhost:5003";
+
+    // Returns list of (tableId, bigBlind) pairs from the lobby, with bots seated.
+    public async Task<IReadOnlyList<(Guid TableId, long BigBlind, long BuyIn)>> SetupTablesAsync(
+        int tableCount, int botsPerTable, CancellationToken ct = default)
+    {
+        var http = httpFactory.CreateClient();
+
+        // 1. Fetch available lobby tables
+        var tablesResp = await http.GetFromJsonAsync<List<LobbyTableDto>>(
+            $"{_lobbyUrl}/api/lobby/tables?limit=100", ct) ?? [];
+        var tables = tablesResp.Take(tableCount).ToList();
+
+        if (tables.Count == 0)
+        {
+            logger.LogWarning("No lobby tables found — simulation will run in standalone mode (not visible in lobby)");
+            return [];
+        }
+
+        logger.LogInformation("Setting up {Count} lobby tables with {Bots} bots each", tables.Count, botsPerTable);
+
+        var result = new List<(Guid, long, long)>();
+
+        foreach (var table in tables)
+        {
+            // 2. Register + login bots for this table, then seat them
+            for (int i = 0; i < botsPerTable; i++)
+            {
+                var botName = $"Bot_{table.Id.ToString()[..8]}_{i}";
+                var token   = await RegisterAndLoginBotAsync(http, botName, ct);
+                if (token is null) continue;
+
+                var joinResp = await http.PostAsJsonAsync(
+                    $"{_lobbyUrl}/api/lobby/tables/{table.Id}/join",
+                    new { buyIn = table.MinBuyIn, displayName = botName },
+                    ct);
+
+                if (!joinResp.IsSuccessStatusCode)
+                    logger.LogDebug("Bot {Name} failed to join table {Id}: {Status}", botName, table.Id, joinResp.StatusCode);
+            }
+
+            result.Add((table.Id, table.BigBlind, table.MaxBuyIn));
+        }
+
+        return result;
+    }
+
+    private async Task<string?> RegisterAndLoginBotAsync(HttpClient http, string name, CancellationToken ct)
+    {
+        var email = $"{name.ToLower()}@simulation.poker.local";
+        // Try register (may already exist — ignore conflict)
+        await http.PostAsJsonAsync($"{_authUrl}/api/auth/register",
+            new { username = name.ToLower(), email, password = "Sim1234!", displayName = name }, ct);
+
+        var loginResp = await http.PostAsJsonAsync($"{_authUrl}/api/auth/login",
+            new { email, password = "Sim1234!" }, ct);
+        if (!loginResp.IsSuccessStatusCode) return null;
+
+        var body = await loginResp.Content.ReadFromJsonAsync<JsonElement>(ct);
+        body.TryGetProperty("accessToken", out var tok);
+        var token = tok.GetString();
+        if (token is not null) http.DefaultRequestHeaders.Authorization =
+            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        return token;
+    }
+
+    private record LobbyTableDto(Guid Id, long SmallBlind, long BigBlind, long MinBuyIn, long MaxBuyIn, int MaxSeats);
+}

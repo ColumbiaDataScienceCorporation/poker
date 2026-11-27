@@ -7,6 +7,8 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Host.UseSerilog((ctx, cfg) => cfg.ReadFrom.Configuration(ctx.Configuration).WriteTo.Console());
 builder.Services.AddControllers();
 builder.Services.AddHealthChecks();
+builder.Services.AddHttpClient();          // IHttpClientFactory for LobbyBridge
+builder.Services.AddSingleton<LobbyBridge>();
 builder.Services.AddSingleton<SimulationOrchestrator>();
 
 var app = builder.Build();

@@ -25,7 +25,7 @@ public sealed record SimulationMetrics(
     double AvgActionLatencyMs
 );
 
-public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logger) : IDisposable
+public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logger, LobbyBridge? lobbyBridge = null) : IDisposable
 {
     private readonly ConcurrentDictionary<Guid, (GameStateMachine Machine, List<BotPlayer> Bots)> _tables = new();
     private readonly ConcurrentBag<double> _actionLatencies = [];
@@ -55,6 +55,19 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
         logger.LogInformation("Starting simulation: {TableCount} tables, {BotsPerTable} bots, {Mode}",
             config.TableCount, config.BotsPerTable, config.Mode);
 
+        // Try to connect bots to live lobby tables first
+        if (lobbyBridge is not null)
+        {
+            var lobbyTables = await lobbyBridge.SetupTablesAsync(config.TableCount, config.BotsPerTable, ct);
+            if (lobbyTables.Count > 0)
+            {
+                foreach (var (tableId, bigBlind, buyIn) in lobbyTables)
+                    SpawnTable(config, tableId, bigBlind, buyIn);
+                return;
+            }
+        }
+
+        // Fallback: standalone in-memory tables (not visible in lobby)
         int targetTables = config.Mode == SimulationMode.Warmup ? 1 : config.TableCount;
         for (int i = 0; i < targetTables && !_cts.Token.IsCancellationRequested; i++)
         {
@@ -72,8 +85,10 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
     }
 
     private void SpawnTable(SimulationConfig config)
+        => SpawnTable(config, Guid.NewGuid(), 100, 10000_00);
+
+    private void SpawnTable(SimulationConfig config, Guid tableId, long bigBlind, long buyIn)
     {
-        var tableId = Guid.NewGuid();
         var bots    = Enumerable.Range(0, config.BotsPerTable)
             .Select(i =>
             {
@@ -86,10 +101,11 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
             SeatNumber  = i,
             PlayerId    = b.PlayerId,
             DisplayName = b.Profile.Name + i,
-            Stack       = 10000_00
+            Stack       = buyIn
         }).ToList();
 
-        var machine = new GameStateMachine(tableId, seats, smallBlind: 50, bigBlind: 100,
+        long smallBlind = bigBlind / 2;
+        var machine = new GameStateMachine(tableId, seats, smallBlind, bigBlind,
             actionTimeout: TimeSpan.FromMilliseconds(30000 / config.SpeedMultiplier));
 
         machine.OnEvent += e =>
