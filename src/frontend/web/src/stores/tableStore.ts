@@ -1,11 +1,22 @@
 import { create } from 'zustand';
 
 export type ActionType = 'Fold' | 'Check' | 'Call' | 'Raise' | 'AllIn';
-export type GameStatus = 'Waiting' | 'PreFlop' | 'Flop' | 'Turn' | 'River' | 'Showdown' | 'Complete';
+export type GameStatus = 'Waiting' | 'Dealing' | 'PreFlop' | 'Flop' | 'Turn' | 'River' | 'Showdown' | 'Complete';
 
-export interface Card  { rank: string; suit: string }
-export interface Seat  { seatNumber: number; playerId?: string; displayName?: string; stack: number; isFolded?: boolean; isAllIn?: boolean }
+export interface Card    { rank: string; suit: string }
 export interface SidePot { amount: number; eligiblePlayers: string[] }
+
+export interface Seat {
+  seatNumber:   number;
+  playerId?:    string;
+  displayName?: string;
+  stack:        number;
+  currentBet:   number;
+  isFolded:     boolean;
+  isAllIn:      boolean;
+  isDealer:     boolean;
+  cards?:       Card[];
+}
 
 interface ActionRequired {
   playerId:     string;
@@ -16,10 +27,13 @@ interface ActionRequired {
   timeoutAt:    string;
 }
 
+interface HandResult { playerId: string; netAmount: number; handRank?: string; isWinner: boolean }
+
 interface TableState {
   tableId:        string | null;
   status:         GameStatus;
   handNumber:     number;
+  dealerSeat:     number;
   seats:          Seat[];
   myCards:        Card[];
   communityCards: Card[];
@@ -27,16 +41,18 @@ interface TableState {
   sidePots:       SidePot[];
   actionRequired: ActionRequired | null;
   lastAction:     { playerId: string; action: ActionType; amount: number } | null;
+  lastResults:    HandResult[];
 
-  setTable:         (tableId: string) => void;
-  updateFromEvent:  (event: string, payload: unknown) => void;
-  reset:            () => void;
+  setTable:        (tableId: string) => void;
+  setSeats:        (seats: Seat[]) => void;
+  updateFromEvent: (event: string, payload: unknown) => void;
+  reset:           () => void;
 }
 
-const initial = {
-  tableId: null, status: 'Waiting' as GameStatus, handNumber: 0,
+const initial: Omit<TableState, 'setTable' | 'setSeats' | 'updateFromEvent' | 'reset'> = {
+  tableId: null, status: 'Waiting', handNumber: 0, dealerSeat: 0,
   seats: [], myCards: [], communityCards: [], pot: 0, sidePots: [],
-  actionRequired: null, lastAction: null,
+  actionRequired: null, lastAction: null, lastResults: [],
 };
 
 export const useTableStore = create<TableState>(set => ({
@@ -44,25 +60,68 @@ export const useTableStore = create<TableState>(set => ({
 
   setTable: tableId => set({ ...initial, tableId }),
 
+  setSeats: seats => set({ seats }),
+
   updateFromEvent(event, payload: any) {
     switch (event) {
       case 'CardsDealt':
-        set({ myCards: payload.cards });
+        set({ myCards: payload.cards ?? [] });
         break;
       case 'ActionRequired':
         set({ actionRequired: payload });
         break;
       case 'PlayerActed':
-        set({ lastAction: { playerId: payload.playerId, action: payload.action, amount: payload.amount }, actionRequired: null });
+        set(s => ({
+          actionRequired: null,
+          lastAction: { playerId: payload.playerId, action: payload.action, amount: payload.amount ?? 0 },
+          seats: s.seats.map(seat =>
+            seat.playerId !== payload.playerId ? seat : {
+              ...seat,
+              isFolded: payload.action === 'Fold' ? true : seat.isFolded,
+              isAllIn:  payload.action === 'AllIn' ? true : seat.isAllIn,
+            }
+          ),
+          pot: s.pot + (payload.amount ?? 0),
+        }));
         break;
       case 'StreetAdvanced':
-        set({ communityCards: payload.communityCards, status: payload.street, actionRequired: null });
+        set(s => ({
+          communityCards: payload.communityCards ?? [],
+          status: payload.street as GameStatus,
+          actionRequired: null,
+          seats: s.seats.map(seat => ({ ...seat, currentBet: 0 })),
+        }));
+        break;
+      case 'GameStarted':
+        set(s => ({
+          status: 'PreFlop',
+          handNumber: payload.handNumber ?? s.handNumber + 1,
+          dealerSeat: payload.dealerSeat ?? 0,
+          communityCards: [],
+          myCards: [],
+          lastResults: [],
+          seats: s.seats.map(seat => ({ ...seat, isFolded: false, isAllIn: false, currentBet: 0, cards: undefined })),
+        }));
         break;
       case 'HandComplete':
-        set({ status: 'Complete', actionRequired: null });
+        set({ status: 'Complete', actionRequired: null, lastResults: payload.results ?? [] });
+        break;
+      case 'PlayerJoined':
+        set(s => ({ seats: s.seats.map(seat =>
+          seat.seatNumber === payload.seatNumber
+            ? { ...seat, playerId: payload.playerId, displayName: payload.displayName, stack: payload.stack ?? seat.stack, isFolded: false, isAllIn: false, currentBet: 0 }
+            : seat
+        )}));
+        break;
+      case 'PlayerLeft':
+        set(s => ({ seats: s.seats.map(seat =>
+          seat.seatNumber === payload.seatNumber
+            ? { ...seat, playerId: undefined, displayName: undefined, stack: 0 }
+            : seat
+        )}));
         break;
     }
   },
 
-  reset: () => set(initial),
+  reset: () => set({ ...initial }),
 }));
