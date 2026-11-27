@@ -100,7 +100,16 @@ export const useTableStore = create<TableState>(set => ({
           communityCards: [],
           myCards: [],
           lastResults: [],
-          seats: s.seats.map(seat => ({ ...seat, isFolded: false, isAllIn: false, currentBet: 0, cards: undefined })),
+          // Update seat info from game engine — overwrites lobby data with real player IDs/stacks
+          seats: payload.seats && payload.seats.length > 0
+            ? payload.seats.map((gs: any) => ({
+                seatNumber:  gs.seatNumber,
+                playerId:    gs.playerId,
+                displayName: gs.displayName,
+                stack:       gs.stack ?? 0,
+                currentBet:  0, isFolded: false, isAllIn: false, isDealer: gs.seatNumber === payload.dealerSeat, cards: undefined,
+              }))
+            : s.seats.map(seat => ({ ...seat, isFolded: false, isAllIn: false, currentBet: 0, cards: undefined })),
         }));
         break;
       case 'HandComplete':

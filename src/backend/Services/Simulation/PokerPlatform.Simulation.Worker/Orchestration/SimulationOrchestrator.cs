@@ -61,8 +61,8 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
             var lobbyTables = await lobbyBridge.SetupTablesAsync(config.TableCount, config.BotsPerTable, ct);
             if (lobbyTables.Count > 0)
             {
-                foreach (var (tableId, bigBlind, buyIn) in lobbyTables)
-                    SpawnTable(config, tableId, bigBlind, buyIn);
+                foreach (var (tableId, bigBlind, buyIn, lobbyBots) in lobbyTables)
+                    SpawnTable(config, tableId, bigBlind, buyIn, lobbyBots);
                 return;
             }
         }
@@ -85,22 +85,26 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
     }
 
     private void SpawnTable(SimulationConfig config)
-        => SpawnTable(config, Guid.NewGuid(), 100, 10000_00);
+        => SpawnTable(config, Guid.NewGuid(), 100, 10000_00, []);
 
-    private void SpawnTable(SimulationConfig config, Guid tableId, long bigBlind, long buyIn)
+    private void SpawnTable(SimulationConfig config, Guid tableId, long bigBlind, long buyIn,
+        IReadOnlyList<(Guid Id, string Name)> lobbyBotIds)
     {
-        var bots    = Enumerable.Range(0, config.BotsPerTable)
+        // Use real lobby player IDs when available so game engine player IDs match lobby seat IDs
+        var bots = Enumerable.Range(0, config.BotsPerTable)
             .Select(i =>
             {
-                var profile = BotProfiles.FromEnum((BotProfile)(i % 5));
-                return new BotPlayer(profile, Guid.NewGuid());
+                var profile  = BotProfiles.FromEnum((BotProfile)(i % 5));
+                var playerId = i < lobbyBotIds.Count ? lobbyBotIds[i].Id : Guid.NewGuid();
+                var name     = i < lobbyBotIds.Count ? lobbyBotIds[i].Name : profile.Name + i;
+                return new BotPlayer(profile, playerId) { DisplayNameOverride = name };
             }).ToList();
 
         var seats = bots.Select((b, i) => new SeatState
         {
             SeatNumber  = i,
             PlayerId    = b.PlayerId,
-            DisplayName = b.Profile.Name + i,
+            DisplayName = b.DisplayNameOverride ?? b.Profile.Name + i,
             Stack       = buyIn
         }).ToList();
 

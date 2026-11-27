@@ -46,8 +46,9 @@ public static class BotProfiles
 
 public sealed class BotPlayer(BotProfileConfig profile, Guid playerId)
 {
-    public Guid            PlayerId { get; } = playerId;
-    public BotProfileConfig Profile { get; } = profile;
+    public Guid            PlayerId             { get; } = playerId;
+    public BotProfileConfig Profile             { get; } = profile;
+    public string?         DisplayNameOverride  { get; set; }
 
     public async Task<(ActionType Action, long Amount)> DecideActionAsync(
         ActionType[] validActions, long callAmount, long minRaise, long maxRaise,

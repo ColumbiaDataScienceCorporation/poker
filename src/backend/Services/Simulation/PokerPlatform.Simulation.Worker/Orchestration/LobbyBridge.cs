@@ -10,8 +10,8 @@ public sealed class LobbyBridge(IHttpClientFactory httpFactory, IConfiguration c
     private readonly string _authUrl  = config["ServiceUrls:Auth"]  ?? "http://localhost:5001";
     private readonly string _lobbyUrl = config["ServiceUrls:Lobby"] ?? "http://localhost:5003";
 
-    // Returns list of (tableId, bigBlind) pairs from the lobby, with bots seated.
-    public async Task<IReadOnlyList<(Guid TableId, long BigBlind, long BuyIn)>> SetupTablesAsync(
+    // Returns list of (tableId, bigBlind, buyIn, botPlayerIds[]) from the lobby, with bots seated.
+    public async Task<IReadOnlyList<(Guid TableId, long BigBlind, long BuyIn, List<(Guid Id, string Name)> Bots)>> SetupTablesAsync(
         int tableCount, int botsPerTable, CancellationToken ct = default)
     {
         var http = httpFactory.CreateClient();
@@ -29,15 +29,16 @@ public sealed class LobbyBridge(IHttpClientFactory httpFactory, IConfiguration c
 
         logger.LogInformation("Setting up {Count} lobby tables with {Bots} bots each", tables.Count, botsPerTable);
 
-        var result = new List<(Guid, long, long)>();
+        var result = new List<(Guid, long, long, List<(Guid, string)>)>();
 
         foreach (var table in tables)
         {
+            var tableBots = new List<(Guid Id, string Name)>();
             // 2. Register + login bots for this table, then seat them
             for (int i = 0; i < botsPerTable; i++)
             {
                 var botName = $"Bot_{table.Id.ToString()[..8]}_{i}";
-                var token   = await RegisterAndLoginBotAsync(http, botName, ct);
+                var (token, userId) = await RegisterAndLoginBotAsync(http, botName, ct);
                 if (token is null) continue;
 
                 var joinResp = await http.PostAsJsonAsync(
@@ -45,17 +46,19 @@ public sealed class LobbyBridge(IHttpClientFactory httpFactory, IConfiguration c
                     new { buyIn = table.MinBuyIn, displayName = botName },
                     ct);
 
-                if (!joinResp.IsSuccessStatusCode)
+                if (joinResp.IsSuccessStatusCode && userId.HasValue)
+                    tableBots.Add((userId.Value, botName));
+                else
                     logger.LogDebug("Bot {Name} failed to join table {Id}: {Status}", botName, table.Id, joinResp.StatusCode);
             }
 
-            result.Add((table.Id, table.BigBlind, table.MaxBuyIn));
+            result.Add((table.Id, table.BigBlind, table.MaxBuyIn, tableBots));
         }
 
         return result;
     }
 
-    private async Task<string?> RegisterAndLoginBotAsync(HttpClient http, string name, CancellationToken ct)
+    private async Task<(string? Token, Guid? UserId)> RegisterAndLoginBotAsync(HttpClient http, string name, CancellationToken ct)
     {
         var email = $"{name.ToLower()}@simulation.poker.local";
         // Try register (may already exist — ignore conflict)
@@ -64,14 +67,16 @@ public sealed class LobbyBridge(IHttpClientFactory httpFactory, IConfiguration c
 
         var loginResp = await http.PostAsJsonAsync($"{_authUrl}/api/auth/login",
             new { email, password = "Sim1234!" }, ct);
-        if (!loginResp.IsSuccessStatusCode) return null;
+        if (!loginResp.IsSuccessStatusCode) return (null, null);
 
         var body = await loginResp.Content.ReadFromJsonAsync<JsonElement>(ct);
         body.TryGetProperty("accessToken", out var tok);
-        var token = tok.GetString();
+        body.TryGetProperty("userId", out var uid);
+        var token  = tok.GetString();
+        Guid.TryParse(uid.GetString(), out var userId);
         if (token is not null) http.DefaultRequestHeaders.Authorization =
             new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-        return token;
+        return (token, userId == Guid.Empty ? null : userId);
     }
 
     private record LobbyTableDto(Guid Id, long SmallBlind, long BigBlind, long MinBuyIn, long MaxBuyIn, int MaxSeats);

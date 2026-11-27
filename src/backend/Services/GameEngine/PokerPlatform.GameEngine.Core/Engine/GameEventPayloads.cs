@@ -31,5 +31,21 @@ public sealed record HoleCardsDealtPayload(
 public sealed record HandCompletePayload(
     IReadOnlyList<HandResult> Results,
     Domain.Cards.Card[]       CommunityCards,
-    long                      BigBlind   // included so consumers can calculate BB/100
+    long                      BigBlind
+);
+
+// Broadcast at the start of every hand so clients can populate the table view
+public sealed record GameStartedPayload(
+    long                     HandNumber,
+    int                      DealerSeat,
+    long                     SmallBlind,
+    long                     BigBlind,
+    IReadOnlyList<SeatSnapshot> Seats
+);
+
+public sealed record SeatSnapshot(
+    int    SeatNumber,
+    Guid   PlayerId,
+    string DisplayName,
+    long   Stack
 );

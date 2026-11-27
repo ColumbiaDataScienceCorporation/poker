@@ -67,6 +67,15 @@ public sealed class GameStateMachine
         DealHoleCards();
         _status = GameStatus.PreFlop;
         _actionIndex = GetNextActiveIndex(GetIndex("UTG"));
+
+        // Broadcast table state so spectators/new joiners can populate the view
+        OnEvent?.Invoke(new GameEvent(GameEventType.GameStarted, TableId, HandNumber,
+            new GameStartedPayload(
+                HandNumber, _dealerIndex, _smallBlind, _bigBlind,
+                _seats.Where(s => !s.IsSittingOut)
+                      .Select(s => new SeatSnapshot(s.SeatNumber, s.PlayerId, s.DisplayName, s.Stack))
+                      .ToList())));
+
         PublishActionRequired();
     }
 
@@ -335,7 +344,7 @@ public enum ActionResult { Ok, NotYourTurn, InvalidAction, TimedOut }
 
 public enum GameEventType
 {
-    HoleCardsDealt, StreetAdvanced, PlayerActed, ActionRequired, PotUpdated, HandComplete
+    GameStarted, HoleCardsDealt, StreetAdvanced, PlayerActed, ActionRequired, PotUpdated, HandComplete
 }
 
 public sealed record GameEvent(GameEventType Type, Guid TableId, long HandNumber, object Payload);

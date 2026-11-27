@@ -35,6 +35,10 @@ public sealed class TableOrchestrator(IHubContext<TableHub> hub, ILogger<TableOr
 
         switch (e.Type)
         {
+            case GameEventType.GameStarted when e.Payload is GameStartedPayload gs:
+                await group.SendAsync("GameStarted", gs);
+                break;
+
             case GameEventType.HoleCardsDealt when e.Payload is HoleCardsDealtPayload hc:
                 // Send hole cards privately to each player
                 foreach (var (playerId, cards) in hc.HoleCards)
