@@ -22,7 +22,10 @@ public sealed class LeaderboardController(
         var entries = await leaderboard.GetTopAsync(metric.ToString(), limit);
         if (!entries.Any()) return Ok(new { Metric = metric.ToString(), Entries = Array.Empty<object>() });
 
-        var playerIds = entries.Select(e => Guid.Parse(e.MemberId)).ToList();
+        // Filter to valid Guids only (skip any test/manual entries)
+        var playerIds = entries
+            .Where(e => Guid.TryParse(e.MemberId, out _))
+            .Select(e => Guid.Parse(e.MemberId)).ToList();
         var players   = await db.Players
             .Where(p => playerIds.Contains(p.Id))
             .ToDictionaryAsync(p => p.Id);

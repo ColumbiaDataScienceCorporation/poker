@@ -22,10 +22,15 @@ public sealed class GameStateMachine
     private long        _lastRaiseIncrement;
     private GameStatus  _status = GameStatus.Waiting;
     private DateTimeOffset _actionDeadline;
+    // Accumulates total chips committed across all streets so Showdown sees the full pot
+    private readonly Dictionary<Guid, long> _streetBets = [];
 
     public GameStatus Status    => _status;
     public Guid       TableId   { get; }
     public long       HandNumber { get; private set; }
+
+    // Returns live seats so simulation loop can rebuy bust players between hands
+    public IReadOnlyList<SeatState> ActiveSeatsSnapshot() => _seats.AsReadOnly();
 
     public event Action<GameEvent>? OnEvent;
 
@@ -52,6 +57,7 @@ public sealed class GameStateMachine
         _deck.Shuffle();
         _communityCards  = [];
         _holeCards       = [];
+        _streetBets.Clear();
         _dealerIndex     = dealerSeatIndex;
         _currentBet      = 0;
         _lastRaiseIncrement = _bigBlind;
@@ -195,7 +201,11 @@ public sealed class GameStateMachine
 
     private void AdvanceStreet()
     {
-        // Reset bets for next street
+        // Accumulate this street's bets into the running total before resetting
+        foreach (var s in _seats)
+            if (s.CurrentBet > 0)
+                _streetBets[s.PlayerId] = (_streetBets.TryGetValue(s.PlayerId, out var prev) ? prev : 0) + s.CurrentBet;
+
         foreach (var s in _seats) s.CurrentBet = 0;
         _currentBet         = 0;
         _lastRaiseIncrement = _bigBlind;
@@ -239,6 +249,14 @@ public sealed class GameStateMachine
     private void Showdown()
     {
         _status = GameStatus.Showdown;
+
+        // Restore cumulative street bets + any remaining current bets so PotCalculator sees the full pot
+        foreach (var s in _seats)
+        {
+            var accumulated = _streetBets.TryGetValue(s.PlayerId, out var prev) ? prev : 0;
+            s.CurrentBet += accumulated;
+        }
+
         var activePlayers = ActiveSeats().ToList();
         var pots          = PotCalculator.Calculate(_seats);
         var results       = new List<HandResult>();

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using PokerPlatform.Domain.Enums;
 using PokerPlatform.GameEngine.Core.Engine;
 using PokerPlatform.GameEngine.Core.Models;
+using PokerPlatform.Infrastructure.Redis;
 using PokerPlatform.Simulation.Worker.Bots;
 
 namespace PokerPlatform.Simulation.Worker.Orchestration;
@@ -25,7 +26,8 @@ public sealed record SimulationMetrics(
     double AvgActionLatencyMs
 );
 
-public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logger, LobbyBridge? lobbyBridge = null) : IDisposable
+public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logger, LobbyBridge? lobbyBridge = null,
+    RedisLeaderboard? leaderboard = null) : IDisposable
 {
     private readonly ConcurrentDictionary<Guid, (GameStateMachine Machine, List<BotPlayer> Bots)> _tables = new();
     private readonly ConcurrentBag<double> _actionLatencies = [];
@@ -34,6 +36,8 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
     private SimulationConfig? _config;
     private DateTime _startedAt;
     private CancellationTokenSource _cts = new();
+    // Fallback direct Redis connection when DI injection of leaderboard fails
+    private RedisLeaderboard? _leaderboard = leaderboard;
 
     public SimulationMetrics GetMetrics()
     {
@@ -54,6 +58,25 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
 
         logger.LogInformation("Starting simulation: {TableCount} tables, {BotsPerTable} bots, {Mode}",
             config.TableCount, config.BotsPerTable, config.Mode);
+
+        // Ensure Redis leaderboard is available — connect directly if DI didn't inject it
+        if (_leaderboard is null)
+        {
+            try
+            {
+                var mux = StackExchange.Redis.ConnectionMultiplexer.Connect("localhost:6379");
+                _leaderboard = new RedisLeaderboard(mux);
+                logger.LogInformation("Leaderboard: connected to Redis directly");
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Leaderboard: Redis connection failed — rankings won't be tracked");
+            }
+        }
+        else
+        {
+            logger.LogInformation("Leaderboard: using injected RedisLeaderboard");
+        }
 
         // Try to connect bots to live lobby tables first
         if (lobbyBridge is not null)
@@ -116,8 +139,14 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
         {
             if (e.Type == GameEventType.ActionRequired && e.Payload is ActionRequiredPayload ar)
                 _ = ProcessBotActionAsync(tableId, ar, config.SpeedMultiplier);
-            if (e.Type == GameEventType.HandComplete)
+            if (e.Type == GameEventType.HandComplete && e.Payload is HandCompletePayload hcp)
+            {
                 Interlocked.Increment(ref _handsCompleted);
+                if (_leaderboard is not null)
+                    _ = UpdateLeaderboardAsync(hcp);
+                else if (_handsCompleted % 50 == 0)
+                    logger.LogWarning("Leaderboard is NULL after {Hands} hands — Redis not injected", _handsCompleted);
+            }
         };
 
         _tables[tableId] = (machine, bots);
@@ -133,11 +162,16 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
         {
             try
             {
-                var (machine, _) = _tables[tableId];
-                machine.StartHand(handCount % machine.ActiveTableCount());
+                var (machine, bots) = _tables[tableId];
+
+                // Rebuy any bust bots so the table never stalls with < 2 active players
+                foreach (var seat in machine.ActiveSeatsSnapshot())
+                    if (seat.Stack == 0 && !seat.IsAllIn)
+                        seat.Stack = config.BotsPerTable * 1000_00; // rebuy to 1,000 BB
+
+                machine.StartHand(handCount % Math.Max(1, bots.Count));
                 handCount++;
 
-                // Wait for hand to complete
                 int timeout = (int)(60_000 / config.SpeedMultiplier);
                 var deadline = DateTime.UtcNow.AddMilliseconds(timeout);
                 while (machine.Status != Domain.Enums.GameStatus.Complete
@@ -145,7 +179,6 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
                        && !_cts.Token.IsCancellationRequested)
                     await Task.Delay(50, _cts.Token);
 
-                // Brief pause between hands
                 await Task.Delay((int)(2000 / config.SpeedMultiplier), _cts.Token);
             }
             catch (OperationCanceledException) { break; }
@@ -169,6 +202,31 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
         _actionLatencies.Add(sw.Elapsed.TotalMilliseconds);
 
         entry.Machine.ApplyAction(ar.PlayerId, action, amount);
+    }
+
+    private async Task UpdateLeaderboardAsync(HandCompletePayload hcp)
+    {
+        try
+        {
+            foreach (var result in hcp.Results)
+            {
+                var id = result.PlayerId.ToString();
+                await _leaderboard!.IncrementScoreAsync(LeaderboardMetric.HandsPlayed.ToString(), id, 1);
+                await _leaderboard!.IncrementScoreAsync(LeaderboardMetric.TotalProfit.ToString(), id, result.NetAmount);
+                if (hcp.BigBlind > 0)
+                {
+                    var hands   = await _leaderboard!.GetScoreAsync(LeaderboardMetric.HandsPlayed.ToString(), id) ?? 1;
+                    var prev    = await _leaderboard!.GetScoreAsync(LeaderboardMetric.WinRateBb100.ToString(), id) ?? 0;
+                    double bb100 = ((double)result.NetAmount / hcp.BigBlind) * 100.0;
+                    double rate  = ((prev * (hands - 1)) + bb100) / hands;
+                    await _leaderboard!.UpdateScoreAsync(LeaderboardMetric.WinRateBb100.ToString(), id, rate);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Leaderboard update failed");
+        }
     }
 
     public void Dispose() => _cts.Dispose();
