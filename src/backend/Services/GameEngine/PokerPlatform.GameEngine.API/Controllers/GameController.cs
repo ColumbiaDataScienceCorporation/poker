@@ -1,6 +1,9 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
+using System.Text.Json;
 using PokerPlatform.Domain.Enums;
+using PokerPlatform.GameEngine.API.Hubs;
 using PokerPlatform.GameEngine.API.Services;
 using PokerPlatform.GameEngine.Core.Engine;
 using PokerPlatform.GameEngine.Core.Models;
@@ -10,7 +13,8 @@ namespace PokerPlatform.GameEngine.API.Controllers;
 [ApiController]
 [Route("api/games")]
 [Authorize]
-public sealed class GameController(TableOrchestrator orchestrator) : ControllerBase
+public sealed class GameController(TableOrchestrator orchestrator, IHubContext<TableHub> hub,
+    TableStateCache stateCache) : ControllerBase
 {
     private Guid CurrentUserId =>
         Guid.Parse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
@@ -39,6 +43,25 @@ public sealed class GameController(TableOrchestrator orchestrator) : ControllerB
             Core.Engine.ActionResult.TimedOut      => Conflict(new { Error = "Action timer expired." }),
             _                                      => StatusCode(500)
         };
+    }
+
+    // Receives serialised game events from the Simulation worker and broadcasts to table's SignalR group
+    [AllowAnonymous]
+    [HttpPost("internal/{tableId}/event")]
+    public async Task<IActionResult> RelayEvent(Guid tableId, [FromQuery] string eventName, [FromBody] JsonElement payload)
+    {
+        stateCache.Update(tableId, eventName, payload);
+        await hub.Clients.Group($"table:{tableId}").SendAsync(eventName, payload);
+        return Ok();
+    }
+
+    // Sends a game event privately to a single user (e.g. hole cards)
+    [AllowAnonymous]
+    [HttpPost("internal/{tableId}/event/{playerId}")]
+    public async Task<IActionResult> RelayPrivateEvent(Guid tableId, string playerId, [FromQuery] string eventName, [FromBody] JsonElement payload)
+    {
+        await hub.Clients.User(playerId).SendAsync(eventName, payload);
+        return Ok();
     }
 }
 

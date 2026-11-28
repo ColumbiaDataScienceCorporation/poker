@@ -1,30 +1,45 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 using PokerPlatform.Domain.Enums;
+using PokerPlatform.GameEngine.API.Services;
 using PokerPlatform.GameEngine.Core.Engine;
 
 namespace PokerPlatform.GameEngine.API.Hubs;
 
 [Authorize]
-public sealed class TableHub : Hub
+public sealed class TableHub(TableStateCache cache) : Hub
 {
     public async Task JoinTable(string tableId)
     {
         await Groups.AddToGroupAsync(Context.ConnectionId, $"table:{tableId}");
         await Groups.AddToGroupAsync(Context.ConnectionId, $"spectators:{tableId}");
+        await SendSnapshotAsync(tableId);
     }
 
     public async Task JoinAsSpectator(string tableId)
     {
-        // Spectators receive all broadcast events but never ActionRequired hole cards
+        await Groups.AddToGroupAsync(Context.ConnectionId, $"table:{tableId}");
         await Groups.AddToGroupAsync(Context.ConnectionId, $"spectators:{tableId}");
         await Clients.Caller.SendAsync("SpectatorJoined", new { TableId = tableId });
+        await SendSnapshotAsync(tableId);
     }
 
     public async Task LeaveTable(string tableId)
     {
         await Groups.RemoveFromGroupAsync(Context.ConnectionId, $"table:{tableId}");
         await Groups.RemoveFromGroupAsync(Context.ConnectionId, $"spectators:{tableId}");
+    }
+
+    // Sends cached hand state so late-joining clients don't see a blank table
+    private async Task SendSnapshotAsync(string tableId)
+    {
+        if (!Guid.TryParse(tableId, out var id)) return;
+        var snap = cache.Get(id);
+        if (snap is null) return;
+        if (snap.GameStarted.HasValue)
+            await Clients.Caller.SendAsync("GameStarted", snap.GameStarted.Value);
+        if (snap.StreetAdvanced.HasValue)
+            await Clients.Caller.SendAsync("StreetAdvanced", snap.StreetAdvanced.Value);
     }
 
     // Client sends action; GameActionController handles REST POST which then notifies via hub

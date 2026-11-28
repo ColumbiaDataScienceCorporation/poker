@@ -7,8 +7,9 @@ namespace PokerPlatform.Simulation.Worker.Orchestration;
 // tables, and returns a mapping of lobbyTableId → buyIn for game state machines.
 public sealed class LobbyBridge(IHttpClientFactory httpFactory, IConfiguration config, ILogger<LobbyBridge> logger)
 {
-    private readonly string _authUrl  = config["ServiceUrls:Auth"]  ?? "http://localhost:5001";
-    private readonly string _lobbyUrl = config["ServiceUrls:Lobby"] ?? "http://localhost:5003";
+    private readonly string _authUrl   = config["ServiceUrls:Auth"]   ?? "http://localhost:5001";
+    private readonly string _lobbyUrl  = config["ServiceUrls:Lobby"]  ?? "http://localhost:5003";
+    private readonly string _playerUrl = config["ServiceUrls:Player"] ?? "http://localhost:5004";
 
     // Returns list of (tableId, bigBlind, buyIn, botPlayerIds[]) from the lobby, with bots seated.
     public async Task<IReadOnlyList<(Guid TableId, long BigBlind, long BuyIn, List<(Guid Id, string Name)> Bots)>> SetupTablesAsync(
@@ -76,6 +77,12 @@ public sealed class LobbyBridge(IHttpClientFactory httpFactory, IConfiguration c
         Guid.TryParse(uid.GetString(), out var userId);
         if (token is not null) http.DefaultRequestHeaders.Authorization =
             new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+
+        // Sync bot into Player service so leaderboard can resolve display names
+        if (userId != Guid.Empty)
+            await http.PostAsJsonAsync($"{_playerUrl}/api/players/internal/upsert",
+                new { id = userId, username = name.ToLower(), displayName = name }, ct);
+
         return (token, userId == Guid.Empty ? null : userId);
     }
 

@@ -77,8 +77,9 @@ export const useTableStore = create<TableState>(set => ({
           seats: s.seats.map(seat =>
             seat.playerId !== payload.playerId ? seat : {
               ...seat,
-              isFolded: payload.action === 'Fold' ? true : seat.isFolded,
-              isAllIn:  payload.action === 'AllIn' ? true : seat.isAllIn,
+              currentBet: payload.action === 'Fold' ? seat.currentBet : (payload.amount ?? seat.currentBet),
+              isFolded:   payload.action === 'Fold' ? true : seat.isFolded,
+              isAllIn:    payload.action === 'AllIn' ? true : seat.isAllIn,
             }
           ),
           pot: s.pot + (payload.amount ?? 0),

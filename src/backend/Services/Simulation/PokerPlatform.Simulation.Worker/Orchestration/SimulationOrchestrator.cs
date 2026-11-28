@@ -1,4 +1,8 @@
 using System.Collections.Concurrent;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using PokerPlatform.Domain.Enums;
 using PokerPlatform.GameEngine.Core.Engine;
 using PokerPlatform.GameEngine.Core.Models;
@@ -26,9 +30,16 @@ public sealed record SimulationMetrics(
     double AvgActionLatencyMs
 );
 
-public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logger, LobbyBridge? lobbyBridge = null,
-    RedisLeaderboard? leaderboard = null) : IDisposable
+public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logger, IHttpClientFactory httpFactory,
+    IConfiguration config, LobbyBridge? lobbyBridge = null, RedisLeaderboard? leaderboard = null) : IDisposable
 {
+    private readonly string _gameEngineUrl = config["ServiceUrls:GameEngine"] ?? "http://localhost:5002";
+    // Serializer options matching the Game Engine SignalR wire format
+    private static readonly JsonSerializerOptions _relayJson = new()
+    {
+        Converters = { new JsonStringEnumConverter() },
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+    };
     private readonly ConcurrentDictionary<Guid, (GameStateMachine Machine, List<BotPlayer> Bots)> _tables = new();
     private readonly ConcurrentBag<double> _actionLatencies = [];
     private long   _handsCompleted;
@@ -147,6 +158,8 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
                 else if (_handsCompleted % 50 == 0)
                     logger.LogWarning("Leaderboard is NULL after {Hands} hands — Redis not injected", _handsCompleted);
             }
+            // Relay to Game Engine SignalR hub so the frontend receives live events
+            _ = RelayEventAsync(tableId, e);
         };
 
         _tables[tableId] = (machine, bots);
@@ -184,6 +197,28 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
             catch (OperationCanceledException) { break; }
             catch (Exception ex) { logger.LogWarning(ex, "Hand loop error on table {TableId}", tableId); }
         }
+    }
+
+    private async Task RelayEventAsync(Guid tableId, GameEvent e)
+    {
+        var (name, payload) = e.Type switch
+        {
+            GameEventType.GameStarted    when e.Payload is GameStartedPayload    p => ("GameStarted",    (object?)p),
+            GameEventType.ActionRequired when e.Payload is ActionRequiredPayload p => ("ActionRequired", (object?)p),
+            GameEventType.PlayerActed    when e.Payload is PlayerActedPayload    p => ("PlayerActed",   (object?)p),
+            GameEventType.StreetAdvanced when e.Payload is StreetAdvancedPayload p => ("StreetAdvanced", (object?)p),
+            GameEventType.HandComplete   when e.Payload is HandCompletePayload   p => ("HandComplete",   (object?)p),
+            _ => (null, null)
+        };
+        if (name is null || payload is null) return;
+        try
+        {
+            var json    = JsonSerializer.Serialize(payload, _relayJson);
+            var content = new StringContent(json, Encoding.UTF8, "application/json");
+            var http    = httpFactory.CreateClient();
+            await http.PostAsync($"{_gameEngineUrl}/api/games/internal/{tableId}/event?eventName={name}", content);
+        }
+        catch { /* relay is best-effort; never block bot play */ }
     }
 
     private async Task ProcessBotActionAsync(Guid tableId, ActionRequiredPayload ar, double speed)

@@ -11,7 +11,7 @@ export function ProfilePage() {
 
   const { data: player, isLoading } = useQuery({
     queryKey: ['player', profileId],
-    queryFn:  () => api.get(`/api/players/${profileId}`).then(r => r.data),
+    queryFn:  () => api.get(profileId === userId ? '/api/players/me' : `/api/players/${profileId}`).then(r => r.data),
     enabled:  !!profileId,
   });
 

@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 using Serilog;
@@ -18,12 +19,18 @@ builder.Services.AddHealthChecks();
 
 // Register Redis connection and leaderboard for direct hand-complete updates
 var redisConn = builder.Configuration.GetConnectionString("Redis") ?? "localhost:6379";
-builder.Services.AddSingleton<IConnectionMultiplexer>(_ => ConnectionMultiplexer.Connect(redisConn));
+builder.Services.AddSingleton<IConnectionMultiplexer>(_ =>
+    ConnectionMultiplexer.Connect(redisConn + ",abortConnect=false"));
 builder.Services.AddSingleton<RedisLeaderboard>();
 builder.Services.AddSingleton<TableOrchestrator>();
+builder.Services.AddSingleton<TableStateCache>();
 
+// No Redis backplane — single instance; in-memory SignalR is sufficient
 builder.Services.AddSignalR()
-    .AddStackExchangeRedis(redisConn);
+    .AddJsonProtocol(opts =>
+    {
+        opts.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter());
+    });
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(opt =>

@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
 using PokerPlatform.Player.API.Data;
 
 namespace PokerPlatform.Player.API.Controllers;
@@ -16,9 +17,19 @@ public sealed class PlayerController(PlayerDbContext db) : ControllerBase
     [HttpGet("me")]
     public async Task<IActionResult> GetMe()
     {
-        var player = await db.Players.Include(p => p.Stats)
-            .FirstOrDefaultAsync(p => p.Id == CurrentUserId);
-        return player is null ? NotFound() : Ok(player);
+        var id = CurrentUserId;
+        var player = await db.Players.Include(p => p.Stats).FirstOrDefaultAsync(p => p.Id == id);
+        if (player is null)
+        {
+            // Auto-create on first visit using claims from the JWT
+            var displayName = User.FindFirst("display_name")?.Value
+                           ?? User.FindFirst(ClaimTypes.Name)?.Value
+                           ?? "Player";
+            player = new PlayerEntity { Id = id, Username = id.ToString(), DisplayName = displayName };
+            db.Players.Add(player);
+            await db.SaveChangesAsync();
+        }
+        return Ok(new { player.Id, player.DisplayName, player.AvatarUrl, player.CountryCode, player.CreatedAt, Stats = player.Stats });
     }
 
     [HttpPut("me")]
@@ -55,7 +66,8 @@ public sealed class PlayerController(PlayerDbContext db) : ControllerBase
         return stats is null ? NotFound() : Ok(stats);
     }
 
-    // Called internally by Game Engine after each hand via Kafka consumer
+    // Called internally to sync user accounts into the player profile DB
+    [AllowAnonymous]
     [HttpPost("internal/upsert")]
     public async Task<IActionResult> UpsertPlayer([FromBody] UpsertPlayerRequest req)
     {
