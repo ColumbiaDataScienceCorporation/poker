@@ -11,10 +11,10 @@ import { playCardDeal, playChipBet, playWin, playFold, toggleMute } from './soun
 const SEAT_POS = [
   { top: '12%', left: '20%',  tx: '-50%' }, // 0 upper-left
   { top: '12%', left: '80%',  tx: '-50%' }, // 1 upper-right
-  { top: '50%', left: '92%',  tx: '-50%' }, // 2 mid-right
-  { top: '80%', left: '70%',  tx: '-50%' }, // 3 lower-right
-  { top: '80%', left: '30%',  tx: '-50%' }, // 4 lower-left
-  { top: '50%', left: '8%',   tx: '-50%' }, // 5 mid-left
+  { top: '50%', left: '88%',  tx: '-50%' }, // 2 mid-right (moved inward from 92%)
+  { top: '64%', left: '70%',  tx: '-50%' }, // 3 lower-right
+  { top: '64%', left: '30%',  tx: '-50%' }, // 4 lower-left
+  { top: '50%', left: '12%',  tx: '-50%' }, // 5 mid-left  (moved inward from 8%)
 ];
 
 const SUIT_SYM: Record<string, string> = { Clubs: '♣', Diamonds: '♦', Hearts: '♥', Spades: '♠' };
@@ -27,15 +27,23 @@ const STREET_LABEL: Record<string, string> = { PreFlop: '', Flop: 'FLOP', Turn: 
 
 interface DealingCard { id: string; card: Card; dx: number; dy: number; delay: number }
 
-interface Props { tableId: string; isSpectator: boolean }
+interface Props {
+  tableId:    string;
+  isSpectator: boolean;
+  tableName?: string;
+  tableMeta?: { sb: number; bb: number; minBuyIn: number; maxBuyIn: number; tableType?: string };
+  onLeave?:   () => void;
+}
 
-export function PokerTable({ tableId, isSpectator }: Props) {
+export function PokerTable({ tableId, isSpectator, tableName, tableMeta, onLeave }: Props) {
   const navigate   = useNavigate();
+  const handleBack = onLeave ?? (() => navigate('/lobby'));
   const { userId } = useAuthStore();
   useTableHub(tableId, isSpectator);
 
   const { myCards, communityCards, pot, status, seats, actionRequired,
-          dealerSeat, handNumber, lastAction, lastResults } = useTableStore();
+          dealerSeat, handNumber, lastAction, lastResults, handsWatched,
+          seatActions, activePlayerId, contributions, nextHandAt } = useTableStore();
 
   const [dealingCards, setDealingCards]   = useState<DealingCard[]>([]);
   const [animatingBets, setAnimatingBets] = useState<Set<string>>(new Set());
@@ -94,12 +102,22 @@ export function PokerTable({ tableId, isSpectator }: Props) {
     if (lastAction?.action === 'Fold') playFold();
   }, [lastAction]);
 
+  // Self-heal: if status stays Complete for 8s (missed GameStarted relay), clear the winner overlay
+  useEffect(() => {
+    if (status !== 'Complete') return;
+    const t = setTimeout(() => useTableStore.setState({ lastResults: [], status: 'Waiting' }), 8000);
+    return () => clearTimeout(t);
+  }, [status]);
+
   const handleMute = useCallback(() => {
     const m = toggleMute();
     setSoundOn(!m);
   }, []);
 
-  const myPlayerId = userId;
+  const myPlayerId = userId?.toLowerCase() ?? null;
+  // Case-insensitive comparison — Guid serialisation format may vary
+  const isMyTurn = !!actionRequired && !!myPlayerId &&
+    actionRequired.playerId.toLowerCase() === myPlayerId;
   const dealerAvatarUrl = dealerAvatarRef.current;
 
   // Compute SB and BB seat numbers from occupied seats relative to dealer button
@@ -112,10 +130,19 @@ export function PokerTable({ tableId, isSpectator }: Props) {
     <div style={s.page}>
       {/* Top bar */}
       <div style={s.header}>
-        <button style={s.backBtn} onClick={() => navigate('/lobby')}>← Lobby</button>
+        <button style={s.backBtn} onClick={handleBack}>← Lobby</button>
         <span style={s.info}>
-          ♠ Texas Hold'em &nbsp;·&nbsp; Hand #{handNumber}
-          {status && status !== 'Waiting' && ` &nbsp;·&nbsp; ${STREET_LABEL[status] || status}`}
+          {tableName && <span style={{ color: '#f1c40f', fontWeight: 800 }}>{tableName} &nbsp;·&nbsp; </span>}
+          {tableMeta && (
+            <span style={{ color: '#7fb3d3' }}>
+              {tableMeta.tableType ?? 'Ring'} &nbsp;·&nbsp;
+              ${(tableMeta.sb/100).toFixed(2)}/{(tableMeta.bb/100).toFixed(2)} &nbsp;·&nbsp;
+              Buy-in ${(tableMeta.minBuyIn/100).toFixed(0)}–${(tableMeta.maxBuyIn/100).toFixed(0)}
+              &nbsp;·&nbsp;
+            </span>
+          )}
+          ♠ Hold'em &nbsp;·&nbsp; Hand #{handNumber}
+          {status && status !== 'Waiting' && `  ·  ${STREET_LABEL[status] || status}`}
         </span>
         <div style={{ display: 'flex', gap: 8 }}>
           {isSpectator && <span style={s.specBadge}>👁 Spectating</span>}
@@ -139,8 +166,10 @@ export function PokerTable({ tableId, isSpectator }: Props) {
           {/* Player seats */}
           {SEAT_POS.map((pos, i) => {
             const seat      = seats[i];
-            const isMe      = seat?.playerId === myPlayerId;
-            const isActive  = actionRequired?.playerId === seat?.playerId;
+            const isMe      = !!seat?.playerId && !!myPlayerId &&
+                              seat.playerId.toLowerCase() === myPlayerId;
+            const isActive  = !!actionRequired?.playerId && !!seat?.playerId &&
+                              actionRequired.playerId.toLowerCase() === seat.playerId.toLowerCase();
             const isDealing = seat?.seatNumber === dealerSeat;
             const isFolded  = seat?.isFolded;
             const isWinner  = seat?.playerId ? winSeats.has(seat.playerId) : false;
@@ -158,11 +187,37 @@ export function PokerTable({ tableId, isSpectator }: Props) {
                 ...(isWinner ? { animation: 'winFlash 1s ease-in-out 3' } : {}),
                 opacity: isFolded ? 0.4 : 1,
               }}>
+                {/* Countdown bar: show for the current active player (persists even when bot acts quickly) */}
+                {seat?.playerId && !!activePlayerId &&
+                  seat.playerId.toLowerCase() === activePlayerId.toLowerCase() &&
+                  actionRequired?.timeoutAt && (
+                  <ActiveTimer timeoutAt={actionRequired.timeoutAt} />
+                )}
+
                 {/* Dealer button */}
                 {isDealing && <span style={s.dealerBtn}>D</span>}
                 {/* SB / BB position badges */}
                 {!isDealing && seat?.seatNumber === sbSeat && <span style={s.sbBadge}>SB</span>}
                 {!isDealing && seat?.seatNumber === bbSeat && <span style={s.bbBadge}>BB</span>}
+
+                {/* P&L badge — shown during the inter-hand pause */}
+                {seat?.playerId && status === 'Complete' && contributions[seat.playerId] !== undefined && (() => {
+                  const contributed = contributions[seat.playerId] ?? 0;
+                  const won = lastResults.filter(r => r.isWinner && r.playerId.toLowerCase() === seat.playerId!.toLowerCase())
+                                         .reduce((s, r) => s + r.netAmount, 0);
+                  const net = won - contributed;
+                  if (net === 0 && contributed === 0) return null;
+                  return (
+                    <div style={{
+                      position: 'absolute', top: -22, left: '50%', transform: 'translateX(-50%)',
+                      fontSize: 11, fontWeight: 800, whiteSpace: 'nowrap' as const,
+                      color: net > 0 ? '#2ecc71' : net < 0 ? '#e74c3c' : '#aaa',
+                      textShadow: '0 1px 3px rgba(0,0,0,0.9)', zIndex: 15,
+                    }}>
+                      {net > 0 ? '+' : ''}{(net / 100).toFixed(2)}
+                    </div>
+                  );
+                })()}
 
                 {/* Avatar */}
                 {avatarUrl && seat?.playerId ? (
@@ -192,22 +247,30 @@ export function PokerTable({ tableId, isSpectator }: Props) {
                   </div>
                 )}
 
-                {/* Action label */}
-                {lastAction?.playerId === seat?.playerId && lastAction && (
-                  <div style={{
-                    ...s.actionLabel,
-                    color: lastAction.action === 'Fold' ? '#e74c3c'
-                         : lastAction.action === 'Raise' || lastAction.action === 'AllIn' ? '#f1c40f'
-                         : '#27ae60',
-                    animation: 'fadeAction 1.5s forwards',
-                  }}>
-                    {lastAction.action}{lastAction.amount > 0 ? ` $${(lastAction.amount/100).toFixed(0)}` : ''}
-                  </div>
-                )}
+                {/* Action label — removed; replaced by persistent statusBadge */}
 
                 {seat?.isAllIn && <div style={s.allInBadge}>ALL IN</div>}
 
-                {/* Opponent hole cards (face-down) */}
+                {/* Persistent action status badge — floats to the left of the seat */}
+                {seat?.playerId && seatActions[seat.playerId] && !seat.isAllIn && (
+                  <div style={{
+                    ...s.statusBadge,
+                    background: seatActions[seat.playerId].action === 'Fold'  ? '#c0392b'
+                              : seatActions[seat.playerId].action === 'Raise' || seatActions[seat.playerId].action === 'AllIn' ? '#e67e22'
+                              : seatActions[seat.playerId].action === 'Call'  ? '#2980b9'
+                              : '#555',
+                  }}>
+                    {seatActions[seat.playerId].autoFolded ? '⏱ Timeout' : seatActions[seat.playerId].action}
+                    {!seatActions[seat.playerId].autoFolded && seatActions[seat.playerId].amount > 0 ? ` $${(seatActions[seat.playerId].amount/100).toFixed(0)}` : ''}
+                  </div>
+                )}
+
+                {/* My hole cards face-up in my own seat; opponents' face-down */}
+                {seat?.playerId && isMe && myCards.length > 0 && (
+                  <div style={s.cardRow}>
+                    {myCards.map((c, ci) => <CardFace key={ci} card={c} small />)}
+                  </div>
+                )}
                 {seat?.playerId && !isMe && (
                   <div style={s.cardRow}>
                     {seat.cards
@@ -219,6 +282,11 @@ export function PokerTable({ tableId, isSpectator }: Props) {
               </div>
             );
           })}
+
+          {/* Inter-hand countdown bar */}
+          {nextHandAt && status === 'Complete' && (
+            <NextHandTimer nextHandAt={nextHandAt} />
+          )}
 
           {/* Community cards with dealing animation */}
           <div style={s.community}>
@@ -250,40 +318,56 @@ export function PokerTable({ tableId, isSpectator }: Props) {
           <div style={{ ...s.pot, animation: potPulse ? 'potGrow 0.4s ease-out' : undefined }}>
             {pot > 0 && `💰 $${(pot / 100).toFixed(2)}`}
           </div>
+
+          {/* Win result overlay — positioned above the dealer figure inside the felt */}
+          {lastResults.length > 0 && status === 'Complete' && handsWatched > 0 && (
+            <div style={s.results}>
+              {Object.values(
+                lastResults.filter(r => r.isWinner && r.netAmount > 0).reduce((acc, r) => {
+                  if (!acc[r.playerId]) acc[r.playerId] = { ...r };
+                  else acc[r.playerId] = { ...acc[r.playerId], netAmount: acc[r.playerId].netAmount + r.netAmount };
+                  return acc;
+                }, {} as Record<string, typeof lastResults[0]>)
+              ).map((r, i) => {
+                const seat = seats.find(s => s.playerId === r.playerId);
+                return (
+                  <div key={i} style={s.resultRow}>
+                    🏆 {seat?.displayName ?? 'Player'} wins ${(r.netAmount / 100).toFixed(2)}
+                    {r.handRank && <span style={{ fontSize: 13, color: '#7fb3d3' }}> · {r.handRank}</span>}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* My hole cards */}
+      {/* Controls bar — betting buttons or status */}
       <div style={s.myArea}>
-        <div style={s.myCardsRow}>
-          {myCards.map((c, i) => {
-            const deal = dealingCards.find(d => d.id === `hole-${i}-${handNumber}`);
-            return (
-              <div key={i} style={{
-                '--dx': 0, '--dy': deal?.dy ?? 0, '--rot': `${i === 0 ? -5 : 5}deg`,
-                animation: deal ? `dealCard 0.5s ${deal.delay}ms cubic-bezier(0.25,0.46,0.45,0.94) both` : undefined,
-              } as React.CSSProperties}>
-                <CardFace card={c} large />
-              </div>
-            );
-          })}
-          {myCards.length === 0 && !isSpectator && status !== 'Waiting' && (
-            <div style={s.waitingMsg}>Waiting for next hand…</div>
-          )}
-        </div>
-
-        {!isSpectator && actionRequired && actionRequired.playerId === myPlayerId && (
+        {!isSpectator && isMyTurn && (
           <BettingControls tableId={tableId} />
+        )}
+        {!isSpectator && !isMyTurn && status !== 'Waiting' && myCards.length > 0 && (
+          <div style={s.waitingMsg}>Waiting for your turn…</div>
+        )}
+        {!isSpectator && status === 'Waiting' && (
+          <div style={s.waitingMsg}>Waiting for next hand…</div>
         )}
         {isSpectator && (
           <div style={s.specMsg}>Spectating — join a table with an empty seat to play</div>
         )}
       </div>
 
-      {/* Win result overlay */}
-      {lastResults.length > 0 && status === 'Complete' && (
+      {/* Win result overlay — group by player so multi-pot wins show as one line */}
+      {lastResults.length > 0 && status === 'Complete' && handsWatched > 0 && (
         <div style={s.results}>
-          {lastResults.filter(r => r.isWinner && r.netAmount > 0).map((r, i) => {
+          {Object.values(
+            lastResults.filter(r => r.isWinner && r.netAmount > 0).reduce((acc, r) => {
+              if (!acc[r.playerId]) acc[r.playerId] = { ...r };
+              else acc[r.playerId] = { ...acc[r.playerId], netAmount: acc[r.playerId].netAmount + r.netAmount };
+              return acc;
+            }, {} as Record<string, typeof lastResults[0]>)
+          ).map((r, i) => {
             const seat = seats.find(s => s.playerId === r.playerId);
             return (
               <div key={i} style={s.resultRow}>
@@ -299,6 +383,53 @@ export function PokerTable({ tableId, isSpectator }: Props) {
 }
 
 // ── Sub-components ─────────────────────────────────────────────────────────────
+
+function NextHandTimer({ nextHandAt }: { nextHandAt: number }) {
+  const [pct, setPct] = useState(1);
+  const [secs, setSecs] = useState(10);
+  useEffect(() => {
+    const total = nextHandAt - Date.now();
+    if (total <= 0) return;
+    const id = setInterval(() => {
+      const left = Math.max(0, nextHandAt - Date.now());
+      setPct(left / total);
+      setSecs(Math.ceil(left / 1000));
+      if (left === 0) clearInterval(id);
+    }, 200);
+    return () => clearInterval(id);
+  }, [nextHandAt]);
+  return (
+    <div style={{ position: 'absolute', bottom: -60, left: '10%', right: '10%', zIndex: 20 }}>
+      <div style={{ textAlign: 'center' as const, fontSize: 11, color: 'rgba(255,255,255,0.7)', marginBottom: 3 }}>
+        Next hand in {secs}s
+      </div>
+      <div style={{ height: 6, background: 'rgba(255,255,255,0.15)', borderRadius: 3, overflow: 'hidden' }}>
+        <div style={{ height: '100%', width: `${pct * 100}%`, background: '#3498db', borderRadius: 3, transition: 'width 0.2s linear' }} />
+      </div>
+    </div>
+  );
+}
+
+function ActiveTimer({ timeoutAt }: { timeoutAt: string }) {
+  const [pct, setPct] = useState(1);
+  useEffect(() => {
+    const deadline = new Date(timeoutAt).getTime();
+    const total    = deadline - Date.now();
+    if (total <= 0) return;
+    const id = setInterval(() => {
+      const left = Math.max(0, deadline - Date.now());
+      setPct(left / total);
+      if (left === 0) clearInterval(id);
+    }, 200);
+    return () => clearInterval(id);
+  }, [timeoutAt]);
+  const color = pct > 0.5 ? '#27ae60' : pct > 0.25 ? '#f39c12' : '#c0392b';
+  return (
+    <div style={{ position: 'absolute', top: -10, left: 0, right: 0, height: 4, background: '#1a3a5c', borderRadius: 2, overflow: 'hidden' }}>
+      <div style={{ height: '100%', width: `${pct * 100}%`, background: color, transition: 'width 0.2s linear, background 0.3s' }} />
+    </div>
+  );
+}
 
 function CardFace({ card, large, small }: { card: Card; large?: boolean; small?: boolean }) {
   const sym  = SUIT_SYM[card.suit]  ?? '?';
@@ -336,9 +467,9 @@ const s: Record<string, React.CSSProperties> = {
   info:         { flex: 1, textAlign: 'center', color: '#7fb3d3', fontSize: 13 },
   specBadge:    { background: '#1a3a5c', padding: '3px 8px', borderRadius: 4, fontSize: 11, color: '#f1c40f' },
   muteBtn:      { background: 'transparent', border: '1px solid #2a5a8c', borderRadius: 4, padding: '3px 8px', cursor: 'pointer', fontSize: 15 },
-  feltWrap:     { flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '10px 8px 0' },
+  feltWrap:     { flex: '0 0 auto', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '160px 8px 90px', height: 620 },
   felt:         { position: 'relative', width: '100%', maxWidth: 700, height: 380, background: 'radial-gradient(ellipse at 50% 40%, #1e7840 0%, #165f31 60%, #0f4522 100%)', borderRadius: '50%', border: '10px solid #3d2b1f', boxShadow: '0 0 60px rgba(0,0,0,0.9), inset 0 0 50px rgba(0,0,0,0.4)', overflow: 'visible' },
-  dealerFigure: { position: 'absolute', top: '-58px', left: '50%', transform: 'translateX(-50%)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, zIndex: 10 },
+  dealerFigure: { position: 'absolute', top: '-50px', left: '50%', transform: 'translateX(-50%)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, zIndex: 10 },
   dealerAvatar: { width: 48, height: 48, borderRadius: '50%', border: '2px solid gold', background: '#1a3a5c', objectFit: 'cover' },
   dealerLabel:  { fontSize: 10, color: 'gold', fontWeight: 700, background: 'rgba(0,0,0,0.6)', padding: '1px 5px', borderRadius: 3 },
   seat:         { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, minWidth: 68, zIndex: 5 },
@@ -353,6 +484,7 @@ const s: Record<string, React.CSSProperties> = {
   betChip:      { position: 'absolute', top: -22, background: '#f39c12', color: '#000', borderRadius: '50%', width: 28, height: 28, fontSize: 9, fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center', border: '2px solid #e67e22', zIndex: 8 },
   actionLabel:  { position: 'absolute', top: -32, fontSize: 11, fontWeight: 800, textShadow: '0 1px 3px rgba(0,0,0,0.8)', zIndex: 9, whiteSpace: 'nowrap' },
   allInBadge:   { fontSize: 8, background: '#e74c3c', color: '#fff', padding: '1px 4px', borderRadius: 3, fontWeight: 700 },
+  statusBadge:  { position: 'absolute' as const, left: -52, top: '50%', transform: 'translateY(-50%)', fontSize: 10, color: '#fff', padding: '2px 6px', borderRadius: 4, fontWeight: 700, whiteSpace: 'nowrap' as const, boxShadow: '0 1px 3px rgba(0,0,0,0.5)' },
   cardRow:      { display: 'flex', gap: 2, marginTop: 2 },
   community:    { position: 'absolute', top: '38%', left: '50%', transform: 'translate(-50%, -50%)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 5 },
   communityRow: { display: 'flex', gap: 5 },
@@ -362,6 +494,6 @@ const s: Record<string, React.CSSProperties> = {
   myCardsRow:   { display: 'flex', gap: 10 },
   waitingMsg:   { color: '#7fb3d3', fontSize: 13 },
   specMsg:      { color: '#7fb3d3', fontSize: 12, background: '#0f2a40', padding: '6px 16px', borderRadius: 6 },
-  results:      { position: 'fixed', top: '18%', left: '50%', transform: 'translateX(-50%)', background: 'rgba(10,25,41,0.95)', borderRadius: 12, padding: '18px 28px', border: '2px solid gold', zIndex: 100, maxWidth: 400, textAlign: 'center' },
+  results:      { position: 'absolute' as const, top: '-155px', left: '50%', transform: 'translateX(-50%)', background: 'rgba(10,25,41,0.97)', borderRadius: 12, padding: '14px 24px', border: '2px solid gold', zIndex: 100, width: 340, textAlign: 'center' as const },
   resultRow:    { color: '#f1c40f', fontWeight: 800, fontSize: 17, marginBottom: 6 },
 };

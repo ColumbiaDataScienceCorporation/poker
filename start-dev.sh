@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
-# Start the full Caesars Poker dev stack (run after WSL restart)
+# Usage:
+#   ./start-dev.sh           — benchmark mode: 10 tables, 4 bots, 10× speed
+#   ./start-dev.sh --play    — play mode: 5 tables, 2 bots, 1× speed (3 open seats per table)
 set -e
 cd "$(dirname "$0")"
+
+PLAY_MODE=false
+[[ "${1:-}" == "--play" ]] && PLAY_MODE=true
 
 LOGS=".dev-logs"
 mkdir -p "$LOGS"
@@ -71,16 +76,27 @@ PGPASSWORD=poker_dev_pass psql -h localhost -U poker -d poker_lobby \
 echo "▶ Clearing stale Redis leaderboard..."
 docker exec poker_redis redis-cli DEL leaderboard:HandsPlayed leaderboard:TotalProfit leaderboard:WinRateBb100 >/dev/null
 
-echo "▶ Starting simulation (10 tables × 4 bots × 10× speed)..."
+if $PLAY_MODE; then
+  SIM_TABLES=5; SIM_BOTS=2; SIM_SPEED=1
+  echo "▶ Starting simulation in PLAY mode (${SIM_TABLES} tables × ${SIM_BOTS} bots × ${SIM_SPEED}× speed — 3 open seats per table)..."
+else
+  SIM_TABLES=10; SIM_BOTS=4; SIM_SPEED=10
+  echo "▶ Starting simulation in BENCHMARK mode (${SIM_TABLES} tables × ${SIM_BOTS} bots × ${SIM_SPEED}× speed)..."
+fi
 sleep 5
 curl -s -X POST http://localhost:5006/api/simulation/start \
   -H "Content-Type: application/json" \
-  -d '{"tableCount":10,"botsPerTable":4,"speedMultiplier":10}' | \
+  -d "{\"tableCount\":${SIM_TABLES},\"botsPerTable\":${SIM_BOTS},\"speedMultiplier\":${SIM_SPEED}}" | \
   python3 -c "import sys,json; d=json.load(sys.stdin); print('  Simulation:', d.get('status','ERROR'))"
 
 WSL_IP=$(ip addr show eth0 2>/dev/null | grep "inet " | awk '{print $2}' | cut -d/ -f1)
 echo ""
 echo "════════════════════════════════════════"
 echo "  Caesars Poker running!"
+if $PLAY_MODE; then
+  echo "  Mode: PLAY (join any table — 3 open seats)"
+else
+  echo "  Mode: BENCHMARK (10× speed, spectate only)"
+fi
 echo "  Browser: http://${WSL_IP:-localhost}:5173"
 echo "════════════════════════════════════════"

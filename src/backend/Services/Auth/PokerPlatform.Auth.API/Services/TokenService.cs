@@ -25,7 +25,7 @@ public sealed class TokenService(
     {
         var key     = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(config["Jwt:Key"]!));
         var creds   = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
-        var expires = DateTime.UtcNow.AddMinutes(15);
+        var expires = DateTime.UtcNow.AddHours(8);
 
         var claims = new List<Claim>
         {

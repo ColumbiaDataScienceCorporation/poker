@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
+using System.Net.Http.Json;
 using System.Text.Json;
 using PokerPlatform.Domain.Enums;
 using PokerPlatform.GameEngine.API.Hubs;
@@ -14,8 +15,9 @@ namespace PokerPlatform.GameEngine.API.Controllers;
 [Route("api/games")]
 [Authorize]
 public sealed class GameController(TableOrchestrator orchestrator, IHubContext<TableHub> hub,
-    TableStateCache stateCache) : ControllerBase
+    TableStateCache stateCache, IHttpClientFactory httpFactory, IConfiguration config) : ControllerBase
 {
+    private readonly string _simulationUrl = config["ServiceUrls:Simulation"] ?? "http://localhost:5006";
     private Guid CurrentUserId =>
         Guid.Parse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
             ?? throw new UnauthorizedAccessException());
@@ -29,20 +31,26 @@ public sealed class GameController(TableOrchestrator orchestrator, IHubContext<T
     }
 
     [HttpPost("{tableId}/action")]
-    public IActionResult PostAction(Guid tableId, [FromBody] ActionRequest req)
+    public async Task<IActionResult> PostAction(Guid tableId, [FromBody] ActionRequest req)
     {
         var table = orchestrator.GetTable(tableId);
-        if (table is null) return NotFound(new { Error = "Table not found or no active hand." });
-
-        var result = table.ApplyAction(CurrentUserId, req.ActionType, req.Amount);
-        return result switch
+        if (table is not null)
         {
-            Core.Engine.ActionResult.Ok            => Ok(new { Status = "accepted" }),
-            Core.Engine.ActionResult.NotYourTurn   => Conflict(new { Error = "Not your turn." }),
-            Core.Engine.ActionResult.InvalidAction => BadRequest(new { Error = "Invalid action." }),
-            Core.Engine.ActionResult.TimedOut      => Conflict(new { Error = "Action timer expired." }),
-            _                                      => StatusCode(500)
-        };
+            var result = table.ApplyAction(CurrentUserId, req.ActionType, req.Amount);
+            return result switch
+            {
+                Core.Engine.ActionResult.Ok            => Ok(new { Status = "accepted" }),
+                Core.Engine.ActionResult.NotYourTurn   => Conflict(new { Error = "Not your turn." }),
+                Core.Engine.ActionResult.InvalidAction => BadRequest(new { Error = "Invalid action." }),
+                Core.Engine.ActionResult.TimedOut      => Conflict(new { Error = "Action timer expired." }),
+                _                                      => StatusCode(500)
+            };
+        }
+        // Forward to simulation worker for simulation-managed tables
+        var resp = await httpFactory.CreateClient().PostAsJsonAsync(
+            $"{_simulationUrl}/api/simulation/tables/{tableId}/action",
+            new { playerId = CurrentUserId, action = req.ActionType.ToString(), amount = req.Amount });
+        return resp.IsSuccessStatusCode ? Ok(new { Status = "accepted" }) : NotFound(new { Error = "Table not found." });
     }
 
     // Receives serialised game events from the Simulation worker and broadcasts to table's SignalR group

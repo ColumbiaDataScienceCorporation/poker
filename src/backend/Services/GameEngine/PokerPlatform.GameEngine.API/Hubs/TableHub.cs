@@ -11,17 +11,17 @@ public sealed class TableHub(TableStateCache cache) : Hub
 {
     public async Task JoinTable(string tableId)
     {
+        await SendSnapshotAsync(tableId);
         await Groups.AddToGroupAsync(Context.ConnectionId, $"table:{tableId}");
         await Groups.AddToGroupAsync(Context.ConnectionId, $"spectators:{tableId}");
-        await SendSnapshotAsync(tableId);
     }
 
     public async Task JoinAsSpectator(string tableId)
     {
+        await SendSnapshotAsync(tableId);
+        await Clients.Caller.SendAsync("SpectatorJoined", new { TableId = tableId });
         await Groups.AddToGroupAsync(Context.ConnectionId, $"table:{tableId}");
         await Groups.AddToGroupAsync(Context.ConnectionId, $"spectators:{tableId}");
-        await Clients.Caller.SendAsync("SpectatorJoined", new { TableId = tableId });
-        await SendSnapshotAsync(tableId);
     }
 
     public async Task LeaveTable(string tableId)
@@ -40,6 +40,8 @@ public sealed class TableHub(TableStateCache cache) : Hub
             await Clients.Caller.SendAsync("GameStarted", snap.GameStarted.Value);
         if (snap.StreetAdvanced.HasValue)
             await Clients.Caller.SendAsync("StreetAdvanced", snap.StreetAdvanced.Value);
+        if (snap.ActionRequired.HasValue)
+            await Clients.Caller.SendAsync("ActionRequired", snap.ActionRequired.Value);
     }
 
     // Client sends action; GameActionController handles REST POST which then notifies via hub

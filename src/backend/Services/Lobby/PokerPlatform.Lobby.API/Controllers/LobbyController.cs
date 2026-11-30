@@ -1,6 +1,8 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using System.Text;
+using System.Text.Json;
 using PokerPlatform.Domain.Enums;
 using PokerPlatform.Lobby.API.Data;
 
@@ -8,7 +10,8 @@ namespace PokerPlatform.Lobby.API.Controllers;
 
 [ApiController]
 [Route("api/lobby")]
-public sealed class LobbyController(LobbyDbContext db) : ControllerBase
+public sealed class LobbyController(LobbyDbContext db, IHttpClientFactory http,
+    IConfiguration config) : ControllerBase
 {
     [HttpGet("tables")]
     public async Task<IActionResult> GetTables(
@@ -60,6 +63,10 @@ public sealed class LobbyController(LobbyDbContext db) : ControllerBase
         freeSeat.DisplayName = req.DisplayName;
         freeSeat.Stack       = req.BuyIn;
         await db.SaveChangesAsync();
+
+        // Notify game engine so all table clients see the new seat immediately
+        _ = NotifyPlayerJoinedAsync(id, freeSeat.SeatNumber, playerId, req.DisplayName, req.BuyIn);
+
         return Ok(new { SeatNumber = freeSeat.SeatNumber });
     }
 
@@ -71,8 +78,9 @@ public sealed class LobbyController(LobbyDbContext db) : ControllerBase
         var seat = await db.TableSeats.FirstOrDefaultAsync(s => s.TableId == id && s.PlayerId == playerId);
         if (seat is null) return NotFound();
 
-        seat.PlayerId = null;
-        seat.Stack    = 0;
+        seat.PlayerId    = null;
+        seat.DisplayName = null;
+        seat.Stack       = 0;
         await db.SaveChangesAsync();
         return Ok();
     }
@@ -97,6 +105,19 @@ public sealed class LobbyController(LobbyDbContext db) : ControllerBase
         db.Tables.Add(table);
         await db.SaveChangesAsync();
         return CreatedAtAction(nameof(GetTable), new { id = table.Id }, table);
+    }
+
+    private async Task NotifyPlayerJoinedAsync(Guid tableId, int seatNumber, Guid playerId, string displayName, long stack)
+    {
+        var gameEngineUrl = config["ServiceUrls:GameEngine"] ?? "http://localhost:5002";
+        var payload = JsonSerializer.Serialize(new { seatNumber, playerId, displayName, stack });
+        try
+        {
+            await http.CreateClient().PostAsync(
+                $"{gameEngineUrl}/api/games/internal/{tableId}/event?eventName=PlayerJoined",
+                new StringContent(payload, Encoding.UTF8, "application/json"));
+        }
+        catch { /* best-effort; frontend already updated its own store */ }
     }
 }
 

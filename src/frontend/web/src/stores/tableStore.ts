@@ -42,6 +42,11 @@ interface TableState {
   actionRequired: ActionRequired | null;
   lastAction:     { playerId: string; action: ActionType; amount: number } | null;
   lastResults:    HandResult[];
+  handsWatched:   number;  // increments on each GameStarted; winner overlay only shows when > 0
+  seatActions:    Record<string, { action: ActionType; amount: number; autoFolded?: boolean }>;
+  activePlayerId: string | null;  // last player whose turn it was; persists until replaced
+  contributions:  Record<string, number>;  // how much each player put in this hand (cents)
+  nextHandAt:     number | null;           // ms timestamp when next hand starts
 
   setTable:        (tableId: string) => void;
   setSeats:        (seats: Seat[]) => void;
@@ -52,7 +57,7 @@ interface TableState {
 const initial: Omit<TableState, 'setTable' | 'setSeats' | 'updateFromEvent' | 'reset'> = {
   tableId: null, status: 'Waiting', handNumber: 0, dealerSeat: 0,
   seats: [], myCards: [], communityCards: [], pot: 0, sidePots: [],
-  actionRequired: null, lastAction: null, lastResults: [],
+  actionRequired: null, lastAction: null, lastResults: [], handsWatched: 0, seatActions: {}, activePlayerId: null, contributions: {}, nextHandAt: null,
 };
 
 export const useTableStore = create<TableState>(set => ({
@@ -68,12 +73,16 @@ export const useTableStore = create<TableState>(set => ({
         set({ myCards: payload.cards ?? [] });
         break;
       case 'ActionRequired':
-        set({ actionRequired: payload });
+        set({ actionRequired: payload, activePlayerId: payload.playerId });
         break;
       case 'PlayerActed':
         set(s => ({
-          actionRequired: null,
+          // Only clear actionRequired if it still belongs to the player who just acted
+          // (a newer ActionRequired may have already arrived for the next player)
+          actionRequired: s.actionRequired?.playerId?.toLowerCase() === payload.playerId?.toLowerCase()
+            ? null : s.actionRequired,
           lastAction: { playerId: payload.playerId, action: payload.action, amount: payload.amount ?? 0 },
+          seatActions: { ...s.seatActions, [payload.playerId]: { action: payload.action, amount: payload.amount ?? 0, autoFolded: payload.autoFolded ?? false } },
           seats: s.seats.map(seat =>
             seat.playerId !== payload.playerId ? seat : {
               ...seat,
@@ -101,6 +110,11 @@ export const useTableStore = create<TableState>(set => ({
           communityCards: [],
           myCards: [],
           lastResults: [],
+          pot: (payload.smallBlind ?? 0) + (payload.bigBlind ?? 0),  // blind posts aren't PlayerActed events
+          handsWatched: s.handsWatched + 1,
+          seatActions: {},
+          contributions: {},
+          nextHandAt: null,
           // Update seat info from game engine — overwrites lobby data with real player IDs/stacks
           seats: payload.seats && payload.seats.length > 0
             ? payload.seats.map((gs: any) => ({
@@ -114,7 +128,19 @@ export const useTableStore = create<TableState>(set => ({
         }));
         break;
       case 'HandComplete':
-        set({ status: 'Complete', actionRequired: null, lastResults: payload.results ?? [] });
+        set(s => ({
+          status: 'Complete',
+          actionRequired: null,
+          // Only populate results if we've seen at least one GameStarted (suppress past-hand winners on join)
+          lastResults: s.handsWatched > 0 ? (payload.results ?? []) : [],
+          contributions: payload.contributions ?? {},
+          nextHandAt: Date.now() + 10_000,
+          seats: s.seats.map(seat => {
+            if (!seat.playerId || !payload.showdownHands) return seat;
+            const cards = payload.showdownHands[seat.playerId];
+            return cards ? { ...seat, cards } : seat;
+          }),
+        }));
         break;
       case 'PlayerJoined':
         set(s => ({ seats: s.seats.map(seat =>

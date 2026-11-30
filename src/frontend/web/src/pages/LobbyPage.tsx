@@ -22,7 +22,7 @@ export function LobbyPage() {
             <div style={styles.cardRow}><span>Stakes</span><span>${t.smallBlind / 100}/${t.bigBlind / 100}</span></div>
             <div style={styles.cardRow}><span>Players</span><span>{t.playerCount}/{t.maxSeats}</span></div>
             <div style={styles.cardRow}><span>Buy-in</span><span>${t.minBuyIn / 100}–${t.maxBuyIn / 100}</span></div>
-            <div style={styles.cardRow}><span>Type</span><span>{t.tableType}</span></div>
+            <div style={styles.cardRow}><span>Type</span><span>{t.tableType ?? 'Ring'}</span></div>
             <button style={styles.joinBtn}>
               {t.playerCount < t.maxSeats ? 'Join' : 'Watch'}
             </button>

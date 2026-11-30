@@ -868,3 +868,112 @@ flowchart LR
 **Step 7** (Full-Day Simulation) runs before each release candidate — human operator required.  
 **Steps 8–9** run nightly and on release candidates.  
 **Step 10** runs manually before major releases.
+
+---
+
+## Live Integration & UI Test Suite (2026-11-28)
+
+Runnable against the running dev stack. Run `./start-dev.sh --play` first.
+
+### Smoke test script
+
+```bash
+#!/usr/bin/env bash
+# Run from /home/jude/poker — requires the platform to be running
+set -e
+GW="http://localhost:5000"
+RED='\033[0;31m'; GREEN='\033[0;32m'; NC='\033[0m'
+pass() { echo -e "${GREEN}PASS${NC} $1"; }
+fail() { echo -e "${RED}FAIL${NC} $1"; exit 1; }
+
+# A1 — Register
+RESP=$(curl -sf -X POST "$GW/api/auth/register" \
+  -H "Content-Type: application/json" \
+  -d '{"username":"smoketest","email":"smoke_'$RANDOM'@test.com","password":"Smoke1234!","displayName":"SmokeTest"}')
+TOKEN=$(echo $RESP | python3 -c "import sys,json; print(json.load(sys.stdin)['accessToken'])")
+USER_ID=$(echo $RESP | python3 -c "import sys,json; print(json.load(sys.stdin)['userId'])")
+[ -n "$TOKEN" ] && pass "A1 Register" || fail "A1 Register"
+
+# A3 — Token is valid JWT
+EXP=$(echo $TOKEN | python3 -c "import sys,base64,json; p=sys.argv[1].split('.')[1]; p+='='*(-len(p)%4); print(json.loads(base64.b64decode(p))['exp'])" $TOKEN)
+NOW=$(date +%s)
+[ "$EXP" -gt "$NOW" ] && pass "A3 Token not expired" || fail "A3 Token not expired"
+
+# B1 — List tables
+COUNT=$(curl -sf "$GW/api/lobby/tables" -H "Authorization: Bearer $TOKEN" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))")
+[ "$COUNT" -gt 0 ] && pass "B1 List tables ($COUNT tables)" || fail "B1 List tables"
+
+# B3 — Join table
+TABLE_ID=$(curl -sf "$GW/api/lobby/tables" -H "Authorization: Bearer $TOKEN" | python3 -c "
+import sys,json; d=json.load(sys.stdin)
+t=next((x for x in d if x.get('seatsAvailable',0)>0),None)
+print(t['id'] if t else '')")
+[ -n "$TABLE_ID" ] && pass "B2 Free seat found on $TABLE_ID" || fail "B2 No free seats"
+
+JOIN=$(curl -sf -o /dev/null -w "%{http_code}" -X POST "$GW/api/lobby/tables/$TABLE_ID/join" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"buyIn":4000,"displayName":"SmokeTest"}')
+[ "$JOIN" = "200" ] && pass "B3 Join table (HTTP $JOIN)" || fail "B3 Join table (HTTP $JOIN)"
+
+# B6 — Seat appears in table data
+SEATED=$(curl -sf "$GW/api/lobby/tables/$TABLE_ID" -H "Authorization: Bearer $TOKEN" | python3 -c "
+import sys,json; d=json.load(sys.stdin)
+ids=[s.get('playerId') for s in d.get('seats',[]) if s.get('playerId')]
+print(len(ids))")
+[ "$SEATED" -gt 0 ] && pass "B6 Seat persisted ($SEATED occupied)" || fail "B6 Seat not persisted"
+
+# B7 — Leave table
+LEAVE=$(curl -sf -o /dev/null -w "%{http_code}" -X POST "$GW/api/lobby/tables/$TABLE_ID/leave" \
+  -H "Authorization: Bearer $TOKEN")
+[ "$LEAVE" = "200" ] && pass "B7 Leave table (HTTP $LEAVE)" || fail "B7 Leave table (HTTP $LEAVE)"
+
+# E1 — Profile auto-create
+PROFILE=$(curl -sf "$GW/api/players/me" -H "Authorization: Bearer $TOKEN")
+NAME=$(echo $PROFILE | python3 -c "import sys,json; print(json.load(sys.stdin).get('displayName',''))")
+[ "$NAME" = "SmokeTest" ] && pass "E1 Profile auto-created (name=$NAME)" || fail "E1 Profile (got '$NAME')"
+
+# F1 — Leaderboard returns data
+LB=$(curl -sf "$GW/api/leaderboard?metric=HandsPlayed&limit=5" | python3 -c "
+import sys,json; d=json.load(sys.stdin); print(len(d.get('entries',[])))")
+[ "$LB" -gt 0 ] && pass "F1 Leaderboard has $LB entries" || fail "F1 Leaderboard empty"
+
+# H1 — Simulation running
+METRICS=$(curl -sf "http://localhost:5006/api/simulation/metrics")
+TABLES=$(echo $METRICS | python3 -c "import sys,json; print(json.load(sys.stdin)['activeTables'])")
+[ "$TABLES" -gt 0 ] && pass "H1 Simulation running ($TABLES active tables)" || fail "H1 Simulation not running"
+
+# G3 — Relay events reaching game engine (non-zero count)
+RELAY=$(grep -c "POST /api/games/internal" /home/jude/poker/.dev-logs/gameengine.log 2>/dev/null || echo 0)
+[ "$RELAY" -gt 0 ] && pass "G3 Relay events flowing ($RELAY calls)" || fail "G3 No relay events"
+
+echo ""
+echo "All smoke tests passed."
+```
+
+Save as `scripts/smoke-test.sh` and run with `bash scripts/smoke-test.sh`.
+
+### Manual UI checklist (browser at http://172.31.166.128:5173)
+
+| # | Scenario | Expected |
+|---|----------|----------|
+| UI-1 | Register new account | Redirected to lobby; name in top-right |
+| UI-2 | Open any table → Watch as Spectator | Table shows bots playing; community cards visible |
+| UI-3 | Watch 2 hands | First hand: no winner overlay. After first GameStarted received, winner shown correctly |
+| UI-4 | Open table → Take a Seat with valid buy-in | Seat fills with your name; stack shown |
+| UI-5 | Click ← Lobby while seated | "Leave Table?" dialog appears over table |
+| UI-6 | Click "Stay at Table" | Dialog closes; still seated |
+| UI-7 | Click "Yes, Leave Table" | Navigates to lobby; seat cleared |
+| UI-8 | Re-open same table | Seat is empty (you left); join dialog appears |
+| UI-9 | Reload page while seated | Auto-enters player mode (no join dialog) |
+| UI-10 | Leaderboard → all 3 tabs | Win Rate / Total Profit / Hands Played all show bot names |
+| UI-11 | Click a leaderboard entry | Profile page shows (no "Player not found") |
+| UI-12 | Click your name top-right | Your profile page shows with correct display name |
+| UI-13 | Dealer avatar | Top-centre of table shows human avatar (lorelei/notionists) not a sign |
+| UI-14 | Bot avatars | Each seat shows a DiceBear avatar (adventurer for even seats, avataaars for odd) |
+| UI-15 | SB/BB badges | Correct seats show blue SB and orange BB after each hand |
+
+### Known gaps (not yet testable)
+
+- Human player dealing cards / receiving hole cards (requires game engine integration)
+- Action buttons (Fold/Call/Check/Raise) for human players
+- Multi-player human vs human at same table

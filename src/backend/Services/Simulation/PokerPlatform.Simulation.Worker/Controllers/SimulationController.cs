@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using PokerPlatform.Domain.Enums;
+using PokerPlatform.GameEngine.Core.Engine;
 using PokerPlatform.Simulation.Worker.Orchestration;
 
 namespace PokerPlatform.Simulation.Worker.Controllers;
@@ -38,7 +39,24 @@ public sealed class SimulationController(SimulationOrchestrator orchestrator) : 
 
     [HttpGet("metrics")]
     public IActionResult GetMetrics() => Ok(orchestrator.GetMetrics());
+
+    // Human player sends an action for a simulation-managed table
+    [HttpPost("tables/{tableId}/action")]
+    public IActionResult PostAction(Guid tableId, [FromBody] SimHumanActionRequest req)
+    {
+        if (!Enum.TryParse<ActionType>(req.Action, ignoreCase: true, out var action))
+            return BadRequest(new { error = "Unknown action." });
+        var result = orchestrator.ApplyHumanAction(tableId, req.PlayerId, action, req.Amount);
+        return result switch
+        {
+            GameEngine.Core.Engine.ActionResult.Ok          => Ok(new { status = "accepted" }),
+            GameEngine.Core.Engine.ActionResult.NotYourTurn => Conflict(new { error = "Not your turn." }),
+            _ => BadRequest(new { error = "Invalid action." })
+        };
+    }
 }
+
+public sealed record SimHumanActionRequest(Guid PlayerId, string Action, long Amount = 0);
 
 public sealed record StartSimulationRequest(
     int    TableCount      = 10,

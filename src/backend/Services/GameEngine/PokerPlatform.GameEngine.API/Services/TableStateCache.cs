@@ -21,9 +21,11 @@ public sealed class TableStateCache
     private static TableSnapshot Apply(TableSnapshot s, string eventName, JsonElement payload) =>
         eventName switch
         {
-            "GameStarted"    => s with { GameStarted    = payload, StreetAdvanced = null, Pot = 0 },
-            "StreetAdvanced" => s with { StreetAdvanced = payload },
-            "HandComplete"   => s with { GameStarted    = null },
+            "GameStarted"    => s with { GameStarted = payload, StreetAdvanced = null, ActionRequired = null, Pot = 0 },
+            "StreetAdvanced" => s with { StreetAdvanced = payload, ActionRequired = null },
+            "ActionRequired" => s with { ActionRequired = payload },
+            "PlayerActed"    => s with { ActionRequired = null },
+            "HandComplete"   => s with { GameStarted = null, ActionRequired = null },
             _ => s
         };
 }
@@ -32,5 +34,6 @@ public sealed record TableSnapshot
 {
     public JsonElement? GameStarted    { get; init; }
     public JsonElement? StreetAdvanced { get; init; }
+    public JsonElement? ActionRequired { get; init; }
     public long         Pot            { get; init; }
 }

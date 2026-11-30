@@ -31,6 +31,26 @@ public sealed class GameStateMachine
 
     // Returns live seats so simulation loop can rebuy bust players between hands
     public IReadOnlyList<SeatState> ActiveSeatsSnapshot() => _seats.AsReadOnly();
+    // Includes sitting-out players so the loop can remove them after a hand ends
+    public IReadOnlyList<SeatState> AllSeatsSnapshot() => _seats.AsReadOnly();
+
+    // Add a player between hands; no-op if already seated
+    public void JoinSeat(SeatState seat)
+    {
+        if (_seats.Any(s => s.PlayerId == seat.PlayerId)) return;
+        _seats.Add(seat);
+    }
+
+    // Remove a player; if mid-hand, marks them as sitting-out so the action skips them immediately
+    public void LeaveSeat(Guid playerId)
+    {
+        var seat = _seats.FirstOrDefault(s => s.PlayerId == playerId);
+        if (seat is null) return;
+        if (_status == GameStatus.Waiting || _status == GameStatus.Complete)
+            _seats.Remove(seat);
+        else
+            seat.IsSittingOut = true; // action loop will skip them for the rest of this hand
+    }
 
     public event Action<GameEvent>? OnEvent;
 
@@ -300,9 +320,21 @@ public sealed class GameStateMachine
                 results.Add(new HandResult(e.Seat.PlayerId, 0, e.Eval.Rank, false));
         }
 
+        // Capture each player's total contribution before distributing chips
+        var contributions = (IReadOnlyDictionary<Guid, long>)
+            _seats.Where(s => s.CurrentBet > 0)
+                  .ToDictionary(s => s.PlayerId, s => s.CurrentBet);
+
         _status = GameStatus.Complete;
+
+        // Build showdown hands: expose hole cards for every player who reached showdown
+        var showdownHands = activePlayers.Count > 1
+            ? (IReadOnlyDictionary<Guid, Domain.Cards.Card[]>)
+              activePlayers.ToDictionary(s => s.PlayerId, s => _holeCards[s.PlayerId])
+            : null;
+
         OnEvent?.Invoke(new GameEvent(GameEventType.HandComplete, TableId, HandNumber,
-            new HandCompletePayload(results.AsReadOnly(), _communityCards.ToArray(), _bigBlind)));
+            new HandCompletePayload(results.AsReadOnly(), _communityCards.ToArray(), _bigBlind, showdownHands, contributions)));
     }
 
     private void AutoFold(SeatState seat)

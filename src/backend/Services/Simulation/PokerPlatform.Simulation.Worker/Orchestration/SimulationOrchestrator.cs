@@ -65,7 +65,7 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
         _config    = config;
         _running   = true;
         _startedAt = DateTime.UtcNow;
-        _cts       = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        _cts       = new CancellationTokenSource(); // must NOT link to the HTTP request token
 
         logger.LogInformation("Starting simulation: {TableCount} tables, {BotsPerTable} bots, {Mode}",
             config.TableCount, config.BotsPerTable, config.Mode);
@@ -116,6 +116,13 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
         _running = false;
         _cts.Cancel();
         _tables.Clear();
+    }
+
+    // Called by the REST endpoint when a human player sends an action
+    public ActionResult ApplyHumanAction(Guid tableId, Guid playerId, PokerPlatform.Domain.Enums.ActionType action, long amount)
+    {
+        if (!_tables.TryGetValue(tableId, out var entry)) return ActionResult.InvalidAction;
+        return entry.Machine.ApplyAction(playerId, action, amount);
     }
 
     private void SpawnTable(SimulationConfig config)
@@ -177,22 +184,46 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
             {
                 var (machine, bots) = _tables[tableId];
 
-                // Rebuy any bust bots so the table never stalls with < 2 active players
-                foreach (var seat in machine.ActiveSeatsSnapshot())
-                    if (seat.Stack == 0 && !seat.IsAllIn)
-                        seat.Stack = config.BotsPerTable * 1000_00; // rebuy to 1,000 BB
+                // Rebuy any bust bots — clear IsAllIn too since StartHand hasn't run yet to reset it
+                foreach (var seat in machine.AllSeatsSnapshot())
+                    if (seat.Stack == 0)
+                    {
+                        seat.Stack   = config.BotsPerTable * 1000_00;
+                        seat.IsAllIn = false;
+                    }
+
+                // Sync human players who joined or left the lobby seat between hands
+                if (lobbyBridge is not null)
+                {
+                    var botIds  = new HashSet<Guid>(bots.Select(b => b.PlayerId));
+                    var humans  = await lobbyBridge.GetHumanSeatsAsync(tableId, botIds, _cts.Token);
+                    // All seats: include sitting-out humans so we can fully remove them now that the hand is done
+                    var inGame  = machine.AllSeatsSnapshot()
+                        .Where(s => !botIds.Contains(s.PlayerId))
+                        .Select(s => s.PlayerId).ToHashSet();
+                    foreach (var h in humans)
+                        if (!inGame.Contains(h.PlayerId))
+                            machine.JoinSeat(new SeatState { SeatNumber = h.SeatNumber, PlayerId = h.PlayerId, DisplayName = h.DisplayName, Stack = h.Stack });
+                    foreach (var pid in inGame)
+                        if (!humans.Any(h => h.PlayerId == pid))
+                            machine.LeaveSeat(pid); // fully removes now that status is Complete
+                }
 
                 machine.StartHand(handCount % Math.Max(1, bots.Count));
                 handCount++;
 
-                int timeout = (int)(60_000 / config.SpeedMultiplier);
-                var deadline = DateTime.UtcNow.AddMilliseconds(timeout);
+                // Per-street timeout × 4 streets, plus a generous human-action buffer
+                // At 1× with humans: each player gets 30s, up to 4 streets → 300s max
+                bool hasHumans = machine.ActiveSeatsSnapshot().Any(s => !bots.Any(b => b.PlayerId == s.PlayerId));
+                int perHandMs  = hasHumans ? (int)(300_000 / config.SpeedMultiplier)
+                                           : (int)(60_000  / config.SpeedMultiplier);
+                var deadline = DateTime.UtcNow.AddMilliseconds(perHandMs);
                 while (machine.Status != Domain.Enums.GameStatus.Complete
                        && DateTime.UtcNow < deadline
                        && !_cts.Token.IsCancellationRequested)
                     await Task.Delay(50, _cts.Token);
 
-                await Task.Delay((int)(2000 / config.SpeedMultiplier), _cts.Token);
+                await Task.Delay((int)(10_000 / config.SpeedMultiplier), _cts.Token);
             }
             catch (OperationCanceledException) { break; }
             catch (Exception ex) { logger.LogWarning(ex, "Hand loop error on table {TableId}", tableId); }
@@ -201,6 +232,26 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
 
     private async Task RelayEventAsync(Guid tableId, GameEvent e)
     {
+        // Private hole card relay for human players only
+        if (e.Type == GameEventType.HoleCardsDealt && e.Payload is HoleCardsDealtPayload hcd)
+        {
+            if (!_tables.TryGetValue(tableId, out var t)) return;
+            var botIds = t.Bots.Select(b => b.PlayerId).ToHashSet();
+            foreach (var (pid, cards) in hcd.HoleCards)
+            {
+                if (botIds.Contains(pid)) continue; // bots don't need cards sent over SignalR
+                var json    = JsonSerializer.Serialize(new { cards }, _relayJson);
+                var content = new StringContent(json, Encoding.UTF8, "application/json");
+                var url     = $"{_gameEngineUrl}/api/games/internal/{tableId}/event/{pid}?eventName=CardsDealt";
+                for (int a = 0; a < 2; a++)
+                {
+                    try { var r = await httpFactory.CreateClient().PostAsync(url, content); if (r.IsSuccessStatusCode) break; } catch { }
+                    if (a == 0) await Task.Delay(150);
+                }
+            }
+            return;
+        }
+
         var (name, payload) = e.Type switch
         {
             GameEventType.GameStarted    when e.Payload is GameStartedPayload    p => ("GameStarted",    (object?)p),
@@ -211,21 +262,41 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
             _ => (null, null)
         };
         if (name is null || payload is null) return;
-        try
+        var body = JsonSerializer.Serialize(payload, _relayJson);
+        var dest = $"{_gameEngineUrl}/api/games/internal/{tableId}/event?eventName={name}";
+        for (int attempt = 0; attempt < 2; attempt++)
         {
-            var json    = JsonSerializer.Serialize(payload, _relayJson);
-            var content = new StringContent(json, Encoding.UTF8, "application/json");
-            var http    = httpFactory.CreateClient();
-            await http.PostAsync($"{_gameEngineUrl}/api/games/internal/{tableId}/event?eventName={name}", content);
+            try
+            {
+                var content = new StringContent(body, Encoding.UTF8, "application/json");
+                var resp    = await httpFactory.CreateClient().PostAsync(dest, content);
+                if (resp.IsSuccessStatusCode) return;
+            }
+            catch { /* ignore, retry below */ }
+            if (attempt == 0) await Task.Delay(150);
         }
-        catch { /* relay is best-effort; never block bot play */ }
     }
 
     private async Task ProcessBotActionAsync(Guid tableId, ActionRequiredPayload ar, double speed)
     {
         if (!_tables.TryGetValue(tableId, out var entry)) return;
         var bot = entry.Bots.FirstOrDefault(b => b.PlayerId == ar.PlayerId);
-        if (bot is null) return;
+
+        if (bot is null)
+        {
+            // Human player: wait until their deadline expires, then auto-fold if they haven't acted
+            var delay = ar.TimeoutAt - DateTimeOffset.UtcNow;
+            if (delay > TimeSpan.Zero)
+                try { await Task.Delay(delay, _cts.Token); } catch (OperationCanceledException) { return; }
+            // Only fold if the seat is still active (not sitting-out/removed — they may have left mid-hand)
+            if (_tables.TryGetValue(tableId, out var e2))
+            {
+                var humanSeat = e2.Machine.AllSeatsSnapshot().FirstOrDefault(s => s.PlayerId == ar.PlayerId);
+                if (humanSeat is { IsSittingOut: false })
+                    e2.Machine.ApplyAction(ar.PlayerId, PokerPlatform.Domain.Enums.ActionType.Fold, 0);
+            }
+            return;
+        }
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var (action, amount) = await bot.DecideActionAsync(

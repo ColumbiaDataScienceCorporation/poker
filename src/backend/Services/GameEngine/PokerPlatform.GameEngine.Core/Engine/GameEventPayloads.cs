@@ -31,7 +31,11 @@ public sealed record HoleCardsDealtPayload(
 public sealed record HandCompletePayload(
     IReadOnlyList<HandResult> Results,
     Domain.Cards.Card[]       CommunityCards,
-    long                      BigBlind
+    long                      BigBlind,
+    // Hole cards of every player who reached showdown (not folded)
+    IReadOnlyDictionary<Guid, Domain.Cards.Card[]>? ShowdownHands = null,
+    // Total chips each player contributed to the pot this hand
+    IReadOnlyDictionary<Guid, long>? Contributions = null
 );
 
 // Broadcast at the start of every hand so clients can populate the table view

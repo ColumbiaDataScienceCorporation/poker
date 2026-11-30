@@ -86,5 +86,30 @@ public sealed class LobbyBridge(IHttpClientFactory httpFactory, IConfiguration c
         return (token, userId == Guid.Empty ? null : userId);
     }
 
+    // Returns all currently occupied seats for a table (human players only — excludes bots by name prefix)
+    public async Task<IReadOnlyList<(Guid PlayerId, string DisplayName, long Stack, int SeatNumber)>> GetHumanSeatsAsync(
+        Guid tableId, HashSet<Guid> knownBotIds, CancellationToken ct = default)
+    {
+        try
+        {
+            var http  = httpFactory.CreateClient();
+            var table = await http.GetFromJsonAsync<JsonElement>($"{_lobbyUrl}/api/lobby/tables/{tableId}", ct);
+            if (!table.TryGetProperty("seats", out var seatsEl)) return [];
+            var result = new List<(Guid, string, long, int)>();
+            foreach (var s in seatsEl.EnumerateArray())
+            {
+                if (!s.TryGetProperty("playerId", out var pidEl) || pidEl.ValueKind == JsonValueKind.Null) continue;
+                if (!Guid.TryParse(pidEl.GetString(), out var pid)) continue;
+                if (knownBotIds.Contains(pid)) continue;
+                var name   = s.TryGetProperty("displayName", out var n) ? n.GetString() ?? "Player" : "Player";
+                var stack  = s.TryGetProperty("stack", out var st) ? st.GetInt64() : 0;
+                var seatNo = s.TryGetProperty("seatNumber", out var sn) ? sn.GetInt32() : 0;
+                result.Add((pid, name, stack, seatNo));
+            }
+            return result;
+        }
+        catch { return []; }
+    }
+
     private record LobbyTableDto(Guid Id, long SmallBlind, long BigBlind, long MinBuyIn, long MaxBuyIn, int MaxSeats);
 }
