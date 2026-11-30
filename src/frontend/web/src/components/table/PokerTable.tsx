@@ -16,6 +16,8 @@ const SEAT_POS = [
   { top: '64%', left: '30%',  tx: '-50%' }, // 4 lower-left
   { top: '50%', left: '12%',  tx: '-50%' }, // 5 mid-left  (moved inward from 8%)
 ];
+// Badge placement per seat: 'left' | 'right' | 'below'
+const BADGE_DIR: Array<'left' | 'right' | 'below'> = ['left', 'right', 'right', 'below', 'below', 'left'];
 
 const SUIT_SYM: Record<string, string> = { Clubs: '♣', Diamonds: '♦', Hearts: '♥', Spades: '♠' };
 const SUIT_COL: Record<string, string> = { Diamonds: '#e74c3c', Hearts: '#c0392b', Clubs: '#1a1a1a', Spades: '#1a1a1a' };
@@ -251,19 +253,26 @@ export function PokerTable({ tableId, isSpectator, tableName, tableMeta, onLeave
 
                 {seat?.isAllIn && <div style={s.allInBadge}>ALL IN</div>}
 
-                {/* Persistent action status badge — floats to the left of the seat */}
-                {seat?.playerId && seatActions[seat.playerId] && !seat.isAllIn && (
-                  <div style={{
+                {/* Persistent action status badge — direction varies by seat position */}
+                {seat?.playerId && seatActions[seat.playerId] && !seat.isAllIn && (() => {
+                  const dir = BADGE_DIR[i] ?? 'left';
+                  const badgeStyle: React.CSSProperties = {
                     ...s.statusBadge,
+                    ...(dir === 'left'  ? { left: -60, top: 23, transform: 'translateY(-50%)', right: undefined } : {}),
+                    ...(dir === 'right' ? { right: -60, left: undefined, top: 23, transform: 'translateY(-50%)' } : {}),
+                    ...(dir === 'below' ? { top: 'calc(100% + 6px)', left: '50%', transform: 'translateX(-50%)', right: undefined } : {}),
                     background: seatActions[seat.playerId].action === 'Fold'  ? '#c0392b'
                               : seatActions[seat.playerId].action === 'Raise' || seatActions[seat.playerId].action === 'AllIn' ? '#e67e22'
                               : seatActions[seat.playerId].action === 'Call'  ? '#2980b9'
                               : '#555',
-                  }}>
-                    {seatActions[seat.playerId].autoFolded ? '⏱ Timeout' : seatActions[seat.playerId].action}
-                    {!seatActions[seat.playerId].autoFolded && seatActions[seat.playerId].amount > 0 ? ` $${(seatActions[seat.playerId].amount/100).toFixed(0)}` : ''}
-                  </div>
-                )}
+                  };
+                  return (
+                    <div style={badgeStyle}>
+                      {seatActions[seat.playerId].autoFolded ? '⏱ Timeout' : seatActions[seat.playerId].action}
+                      {!seatActions[seat.playerId].autoFolded && seatActions[seat.playerId].amount > 0 ? ` $${(seatActions[seat.playerId].amount/100).toFixed(0)}` : ''}
+                    </div>
+                  );
+                })()}
 
                 {/* My hole cards face-up in my own seat; opponents' face-down */}
                 {seat?.playerId && isMe && myCards.length > 0 && (
@@ -484,7 +493,7 @@ const s: Record<string, React.CSSProperties> = {
   betChip:      { position: 'absolute', top: -22, background: '#f39c12', color: '#000', borderRadius: '50%', width: 28, height: 28, fontSize: 9, fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center', border: '2px solid #e67e22', zIndex: 8 },
   actionLabel:  { position: 'absolute', top: -32, fontSize: 11, fontWeight: 800, textShadow: '0 1px 3px rgba(0,0,0,0.8)', zIndex: 9, whiteSpace: 'nowrap' },
   allInBadge:   { fontSize: 8, background: '#e74c3c', color: '#fff', padding: '1px 4px', borderRadius: 3, fontWeight: 700 },
-  statusBadge:  { position: 'absolute' as const, left: -52, top: '50%', transform: 'translateY(-50%)', fontSize: 10, color: '#fff', padding: '2px 6px', borderRadius: 4, fontWeight: 700, whiteSpace: 'nowrap' as const, boxShadow: '0 1px 3px rgba(0,0,0,0.5)' },
+  statusBadge:  { position: 'absolute' as const, fontSize: 10, color: '#fff', padding: '2px 6px', borderRadius: 4, fontWeight: 700, whiteSpace: 'nowrap' as const, boxShadow: '0 1px 3px rgba(0,0,0,0.5)', zIndex: 15 },
   cardRow:      { display: 'flex', gap: 2, marginTop: 2 },
   community:    { position: 'absolute', top: '38%', left: '50%', transform: 'translate(-50%, -50%)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 5 },
   communityRow: { display: 'flex', gap: 5 },

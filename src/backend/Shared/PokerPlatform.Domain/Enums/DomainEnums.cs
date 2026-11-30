@@ -1,6 +1,6 @@
 namespace PokerPlatform.Domain.Enums;
 
-public enum TableType   { Ring, Tournament, SitAndGo }
+public enum TableType   { Ring, Tournament, SitAndGo, Practice }
 public enum TableStatus { Waiting, Running, Closed }
 public enum GameType    { TexasHoldem }
 public enum Street      { PreFlop, Flop, Turn, River }

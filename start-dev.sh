@@ -77,24 +77,29 @@ echo "▶ Clearing stale Redis leaderboard..."
 docker exec poker_redis redis-cli DEL leaderboard:HandsPlayed leaderboard:TotalProfit leaderboard:WinRateBb100 >/dev/null
 
 if $PLAY_MODE; then
-  SIM_TABLES=5; SIM_BOTS=2; SIM_SPEED=1
-  echo "▶ Starting simulation in PLAY mode (${SIM_TABLES} tables × ${SIM_BOTS} bots × ${SIM_SPEED}× speed — 3 open seats per table)..."
+  SIM_TABLES=0; SIM_BOTS=0; SIM_SPEED=1
+  echo "▶ Starting in PLAY mode (no global bots — use 'Create Practice Table' for bot practice)..."
+  sleep 5
+  curl -s -X POST http://localhost:5006/api/simulation/start \
+    -H "Content-Type: application/json" \
+    -d "{\"tableCount\":0,\"botsPerTable\":0,\"speedMultiplier\":1,\"playMode\":true}" | \
+    python3 -c "import sys,json; d=json.load(sys.stdin); print('  Simulation (play mode):', d.get('status','ERROR'))"
 else
   SIM_TABLES=10; SIM_BOTS=4; SIM_SPEED=10
   echo "▶ Starting simulation in BENCHMARK mode (${SIM_TABLES} tables × ${SIM_BOTS} bots × ${SIM_SPEED}× speed)..."
+  sleep 5
+  curl -s -X POST http://localhost:5006/api/simulation/start \
+    -H "Content-Type: application/json" \
+    -d "{\"tableCount\":${SIM_TABLES},\"botsPerTable\":${SIM_BOTS},\"speedMultiplier\":${SIM_SPEED}}" | \
+    python3 -c "import sys,json; d=json.load(sys.stdin); print('  Simulation:', d.get('status','ERROR'))"
 fi
-sleep 5
-curl -s -X POST http://localhost:5006/api/simulation/start \
-  -H "Content-Type: application/json" \
-  -d "{\"tableCount\":${SIM_TABLES},\"botsPerTable\":${SIM_BOTS},\"speedMultiplier\":${SIM_SPEED}}" | \
-  python3 -c "import sys,json; d=json.load(sys.stdin); print('  Simulation:', d.get('status','ERROR'))"
 
 WSL_IP=$(ip addr show eth0 2>/dev/null | grep "inet " | awk '{print $2}' | cut -d/ -f1)
 echo ""
 echo "════════════════════════════════════════"
 echo "  Caesars Poker running!"
 if $PLAY_MODE; then
-  echo "  Mode: PLAY (join any table — 3 open seats)"
+  echo "  Mode: PLAY (no bots on regular tables — create a Practice Table to play vs bots)"
 else
   echo "  Mode: BENCHMARK (10× speed, spectate only)"
 fi

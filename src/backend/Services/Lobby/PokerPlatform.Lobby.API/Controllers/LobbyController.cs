@@ -107,6 +107,45 @@ public sealed class LobbyController(LobbyDbContext db, IHttpClientFactory http,
         return CreatedAtAction(nameof(GetTable), new { id = table.Id }, table);
     }
 
+    // Creates a practice table, auto-seats the creator, and signals the simulation to spawn bots
+    [HttpPost("practice/create")]
+    [Authorize]
+    public async Task<IActionResult> CreatePracticeTable([FromBody] CreatePracticeRequest req)
+    {
+        var playerId    = Guid.Parse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
+        var displayName = User.FindFirst("display_name")?.Value ?? "Player";
+        long bb   = req.BigBlind;
+        long sb   = bb / 2;
+        long buyin = bb * 100 * 100; // 100 BB default
+        int bots  = Math.Clamp(req.BotCount, 1, 4);
+        int seats = bots + 3; // room for bots + up to 3 humans
+
+        var table = new TableEntity
+        {
+            Name       = $"Practice — {displayName}",
+            TableType  = PokerPlatform.Domain.Enums.TableType.Practice,
+            SmallBlind = sb, BigBlind = bb,
+            MinBuyIn   = bb * 20 * 100, MaxBuyIn = buyin,
+            MaxSeats   = seats,
+            Seats      = Enumerable.Range(1, seats).Select(i => new TableSeatEntity { SeatNumber = i }).ToList()
+        };
+        db.Tables.Add(table);
+        // Auto-seat the creator in seat 1
+        var creatorSeat = table.Seats.First();
+        creatorSeat.PlayerId    = playerId;
+        creatorSeat.DisplayName = displayName;
+        creatorSeat.Stack       = buyin;
+        await db.SaveChangesAsync();
+
+        // Signal simulation to start bots for this practice table
+        var simUrl = config["ServiceUrls:Simulation"] ?? "http://localhost:5006";
+        _ = http.CreateClient().PostAsync(
+            $"{simUrl}/api/simulation/tables/{table.Id}/start-practice?bigBlind={bb}&buyIn={buyin}&botCount={bots}",
+            null);
+
+        return Ok(new { TableId = table.Id, SeatNumber = creatorSeat.SeatNumber, Name = table.Name });
+    }
+
     private async Task NotifyPlayerJoinedAsync(Guid tableId, int seatNumber, Guid playerId, string displayName, long stack)
     {
         var gameEngineUrl = config["ServiceUrls:GameEngine"] ?? "http://localhost:5002";
@@ -125,3 +164,4 @@ public sealed record JoinTableRequest(long BuyIn, string DisplayName, int? SeatN
 public sealed record CreateTableRequest(
     string Name, TableType TableType,
     long SmallBlind, long BigBlind, long MinBuyIn, long MaxBuyIn, int MaxSeats = 9);
+public sealed record CreatePracticeRequest(long BigBlind = 20, int BotCount = 2);

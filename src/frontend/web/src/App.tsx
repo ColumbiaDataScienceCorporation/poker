@@ -8,6 +8,7 @@ import { LeaderboardPage } from './pages/LeaderboardPage';
 import { CashierPage }     from './pages/CashierPage';
 import { ProfilePage }     from './pages/ProfilePage';
 import { AdminDashboard }  from './pages/AdminDashboard';
+import { PracticePage }    from './pages/PracticePage';
 import { NavBar }          from './components/NavBar';
 import { useAuthStore }    from './stores/authStore';
 
@@ -33,6 +34,7 @@ export default function App() {
           <Route path="/register" element={<RegisterPage />} />
           <Route element={<ProtectedLayout />}>
             <Route path="/lobby"          element={<LobbyPage />} />
+            <Route path="/practice"       element={<PracticePage />} />
             <Route path="/table/:id"      element={<TablePage />} />
             <Route path="/leaderboard"    element={<LeaderboardPage />} />
             <Route path="/cashier"        element={<CashierPage />} />

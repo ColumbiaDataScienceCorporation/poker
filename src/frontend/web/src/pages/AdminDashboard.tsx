@@ -67,7 +67,8 @@ export function AdminDashboard() {
     ? Math.round((simConfig.fullDayHours * 60) / simConfig.speedMultiplier)
     : null;
 
-  const isRunning = (metrics?.activeTables ?? 0) > 0;
+  const isRunning  = (metrics?.activeTables ?? 0) > 0;
+  const isPlayMode = (metrics as any)?.isPlayMode === true;
 
   return (
     <div style={s.page}>
@@ -137,6 +138,13 @@ export function AdminDashboard() {
         </div>
 
         <div style={s.buttonRow}>
+          {isPlayMode && (
+            <div style={{ color: '#f1c40f', background: 'rgba(241,196,15,0.1)', border: '1px solid #f1c40f',
+              borderRadius: 6, padding: '8px 16px', fontSize: 13, flex: 1, textAlign: 'center' as const }}>
+              🎮 Play Mode — global simulation controls disabled. Use Practice Tables for bot play.
+            </div>
+          )}
+          {!isPlayMode && (<>
           <button style={{ ...s.btn, background: '#27ae60' }}
             onClick={() => startSim.mutate()} disabled={isRunning || startSim.isPending}>
             {startSim.isPending ? 'Starting…' : '▶ Start Simulation'}
@@ -145,6 +153,7 @@ export function AdminDashboard() {
             onClick={() => stopSim.mutate()} disabled={!isRunning || stopSim.isPending}>
             {stopSim.isPending ? 'Stopping…' : '■ Stop Simulation'}
           </button>
+          </>)}
         </div>
         {(startSim.isError || stopSim.isError) && (
           <div style={s.error}>⚠ Failed to reach simulation service. Is it running on :5006?</div>
@@ -156,7 +165,7 @@ export function AdminDashboard() {
         <h2 style={s.sectionTitle}>Observability</h2>
         <div style={s.linkGrid}>
           {[
-            { label: 'Grafana',    href: 'http://localhost:3000',  desc: 'Dashboards' },
+            { label: 'Grafana',    href: 'http://localhost:3001',  desc: 'Dashboards' },
             { label: 'Prometheus', href: 'http://localhost:9090',  desc: 'Metrics' },
             { label: 'Jaeger',     href: 'http://localhost:16686', desc: 'Traces' },
             { label: 'Kafka UI',   href: 'http://localhost:8090',  desc: 'Topics & Lag' },

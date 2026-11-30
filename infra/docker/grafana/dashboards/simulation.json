@@ -1,0 +1,44 @@
+{
+  "title": "Poker Platform — Simulation",
+  "uid": "poker-simulation",
+  "schemaVersion": 38,
+  "refresh": "5s",
+  "time": { "from": "now-30m", "to": "now" },
+  "panels": [
+    {
+      "id": 1, "type": "stat", "title": "Active Tables",
+      "gridPos": { "x": 0, "y": 0, "w": 4, "h": 4 },
+      "targets": [{ "expr": "poker_simulation_active_tables", "legendFormat": "Tables" }],
+      "fieldConfig": { "defaults": { "color": { "mode": "thresholds" },
+        "thresholds": { "steps": [{"color":"red","value":0},{"color":"green","value":1}] }
+      }}
+    },
+    {
+      "id": 2, "type": "stat", "title": "Active Bots",
+      "gridPos": { "x": 4, "y": 0, "w": 4, "h": 4 },
+      "targets": [{ "expr": "poker_simulation_active_bots", "legendFormat": "Bots" }],
+      "fieldConfig": { "defaults": { "color": { "mode": "thresholds" },
+        "thresholds": { "steps": [{"color":"grey","value":0},{"color":"green","value":1}] }
+      }}
+    },
+    {
+      "id": 3, "type": "stat", "title": "Hands Completed",
+      "gridPos": { "x": 8, "y": 0, "w": 4, "h": 4 },
+      "targets": [{ "expr": "poker_simulation_hands_completed_total", "legendFormat": "Hands" }],
+      "fieldConfig": { "defaults": { "color": { "mode": "fixed", "fixedColor": "blue" }}}
+    },
+    {
+      "id": 4, "type": "stat", "title": "Avg Action Latency",
+      "gridPos": { "x": 12, "y": 0, "w": 4, "h": 4 },
+      "targets": [{ "expr": "poker_simulation_avg_action_latency_ms", "legendFormat": "ms" }],
+      "fieldConfig": { "defaults": { "unit": "ms", "color": { "mode": "thresholds" },
+        "thresholds": { "steps": [{"color":"green","value":0},{"color":"yellow","value":5000},{"color":"red","value":15000}] }
+      }}
+    },
+    {
+      "id": 5, "type": "timeseries", "title": "Hands Per Minute",
+      "gridPos": { "x": 0, "y": 4, "w": 24, "h": 8 },
+      "targets": [{ "expr": "poker_simulation_hands_per_minute", "legendFormat": "HPM" }]
+    }
+  ]
+}

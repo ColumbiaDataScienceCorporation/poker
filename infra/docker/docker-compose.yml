@@ -70,8 +70,18 @@ services:
     ports:
       - "8090:8080"
 
-  # minio: disabled — requires authenticated registry access; re-enable with docker login
-  # To use MinIO for hand history: docker pull minio/minio after authenticating
+  minio:
+    image: elestio/minio
+    container_name: poker_minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: poker_admin
+      MINIO_ROOT_PASSWORD: poker_minio_pass
+    volumes:
+      - minio_data:/data
+    ports:
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # Web console
 
   vault:
     image: hashicorp/vault:latest
@@ -92,6 +102,14 @@ services:
       - "4317:4317"   # OTLP gRPC
       - "4318:4318"   # OTLP HTTP
 
+  blackbox:
+    image: prom/blackbox-exporter:latest
+    container_name: poker_blackbox
+    volumes:
+      - ./blackbox.yml:/etc/blackbox_exporter/config.yml
+    ports:
+      - "9115:9115"
+
   prometheus:
     image: prom/prometheus:latest
     container_name: poker_prometheus
@@ -107,13 +125,20 @@ services:
       - prometheus
     environment:
       GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/services.json
     volumes:
       - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning
+      - ./grafana/dashboards:/var/lib/grafana/dashboards
     ports:
-      - "3000:3000"
+      - "3001:3000"
 
 volumes:
   postgres_data:
   redis_data:
   kafka_data:
   grafana_data:
+  minio_data:

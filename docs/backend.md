@@ -597,3 +597,153 @@ erDiagram
 ```
 
 All monetary values are stored as **cents (integer)** — `$10.50` → `1050` — to avoid floating-point rounding errors.
+
+---
+
+## 11. Runtime Architecture (as-built)
+
+### Process Map
+
+```
+Browser clients
+      │  WebSocket (SignalR)
+      │  REST (Axios)
+      ▼
+┌─────────────────────────────────┐
+│  API Gateway (:5000)            │  YARP reverse proxy; routes by path prefix
+│  /api/auth/*   → Auth    :5001  │
+│  /api/games/*  → GameEng :5002  │
+│  /hubs/*       → GameEng :5002  │  WebSocket upgrade
+│  /api/lobby/*  → Lobby   :5003  │
+│  /api/players/* → Player :5004  │
+│  /api/cashier/* → Payment:5005  │
+│  /api/simulation/* → Sim :5006  │
+│  /api/leaderboard/* → Player    │
+└─────────────────────────────────┘
+
+┌──────────────────────────────────────────────────────────────────┐
+│  Simulation Worker (:5006)                                        │
+│                                                                   │
+│  SimulationOrchestrator                                           │
+│  ├── Table 1: GameStateMachine (in-memory) + N BotPlayer tasks   │
+│  ├── Table 2: GameStateMachine (in-memory) + N BotPlayer tasks   │
+│  └── ...                                                          │
+│                                                                   │
+│  Per event (OnEvent):                                             │
+│    └── RelayEventAsync → HTTP POST → Game Engine /internal/event  │
+│                                                                   │
+│  Per human ActionRequired:                                        │
+│    └── ProcessBotActionAsync waits 30s, then auto-folds           │
+│                                                                   │
+│  Per HoleCardsDealt:                                              │
+│    └── Sends private CardsDealt via /internal/{tableId}/event/{pid}│
+└──────────────────────┬───────────────────────────────────────────┘
+                       │  HTTP relay (every game event)
+                       ▼
+┌──────────────────────────────────────────────────────────────────┐
+│  Game Engine API (:5002)                                          │
+│                                                                   │
+│  TableStateCache  — caches last GameStarted, StreetAdvanced,     │
+│                     ActionRequired per table for new joiners      │
+│                                                                   │
+│  SignalR hub (/hubs/table)                                        │
+│  ├── JoinTable(tableId)        → joins table:{id} group          │
+│  ├── JoinAsSpectator(tableId)  → joins table:{id} group + sends  │
+│  │                                snapshot from cache            │
+│  └── broadcasts: GameStarted, PlayerActed, StreetAdvanced,       │
+│       HandComplete, ActionRequired, CardsDealt (private)         │
+│                                                                   │
+│  POST /api/games/{id}/action   → ApplyAction on local machine    │
+│  (if table not found locally)  → forwards to Simulation Worker   │
+└──────────────────────────────────────────────────────────────────┘
+```
+
+### Single-Process Limitations
+
+- All game state is **in-memory** in the Simulation Worker; restarting loses all running hands
+- **No horizontal scaling**: one Simulation Worker serves all tables; one Game Engine serves all SignalR connections
+- Bot decisions run as async `Task`s sharing the .NET thread pool; CPU contention at high table counts
+- The HTTP relay between Simulation → Game Engine adds ~1–5ms per event
+
+### Production Scale Path
+
+| Concern | Current (MVP) | Production approach |
+|---------|---------------|---------------------|
+| Game state persistence | In-memory | Redis HASH per table |
+| Multi-instance game engine | Not supported | Redis SignalR backplane (re-enable `AddStackExchangeRedis`) |
+| Table sharding | Single process | Kafka topic per table; per-table consumer |
+| Bot simulation | Same process as relay | Separate microservice; communicate via Kafka |
+| Hand replay / audit | None | Write `HandCompletePayload` to MinIO as JSON |
+
+---
+
+## 12. Play Mode vs Simulation Mode
+
+The platform supports two runtime modes, controlled by the startup script flag:
+
+### Play Mode (`./start-dev.sh --play`)
+
+```
+Simulation: started with PlayMode=true, TableCount=0
+→ SimulationOrchestrator._isPlayMode = true
+→ SetupTablesAsync is skipped — no global bots
+→ Regular lobby tables are bot-free (humans only)
+→ Practice tables: created via POST /api/lobby/practice/create
+    - LobbyController creates table with TableType=Practice
+    - Calls POST /api/simulation/tables/{id}/start-practice?botCount=N
+    - SimulationOrchestrator.StartPracticeTableAsync spawns N bots
+      for that specific table only
+```
+
+### Simulation Mode (`./start-dev.sh`)
+
+```
+Simulation: started with PlayMode=false, TableCount=10, BotsPerTable=4, Speed=10×
+→ LobbyBridge.SetupTablesAsync joins 4 bots into each Ring table
+→ RunTableLoopAsync runs for all 10 tables concurrently
+→ GetHumanSeatsAsync is called before each hand to sync human players
+→ Practice tables are skipped (filtered by tableType=Practice)
+```
+
+### Mode Detection
+
+Frontend reads `GET /api/simulation/metrics` → `isPlayMode` field.
+- Lobby shows blue "Simulation Mode" banner when `isPlayMode=false`
+- Admin dashboard disables global sim controls when `isPlayMode=true`
+
+---
+
+## 13. Human Player Integration
+
+When a human joins a simulation-managed table:
+
+1. `POST /api/lobby/tables/{id}/join` → seat recorded in Lobby DB
+2. `LobbyController.NotifyPlayerJoinedAsync` → relays `PlayerJoined` event to Game Engine
+3. Before the NEXT hand: `SimulationOrchestrator.GetHumanSeatsAsync` queries Lobby
+4. `machine.JoinSeat(new SeatState { PlayerId = human.Id, ... })` adds human to `GameStateMachine._seats`
+5. When `ActionRequired` fires for the human: `ProcessBotActionAsync` returns early (not in bots list)
+6. Human's browser receives `ActionRequired` via SignalR → `BettingControls` shows Fold/Check/Call/Raise
+7. Human submits action → `POST /api/games/{id}/action` → Game Engine → forwarded to Simulation
+8. `SimulationOrchestrator.ApplyHumanAction` → `machine.ApplyAction(humanId, action, amount)`
+
+**When human leaves mid-hand:** `machine.LeaveSeat(id)` sets `IsSittingOut=true`. Action loop skips them. Next hand: they're fully removed from `_seats`.
+
+**Token expiry:** Access tokens last 8 hours. SignalR uses `accessTokenFactory` with auto-refresh so connections survive token rotation without reconnecting.
+
+---
+
+## 14. Observability Stack
+
+| Tool | URL | Auth | Purpose |
+|------|-----|------|---------|
+| Grafana | `:3001` | Anonymous (Viewer) | Dashboards: Service Health, Simulation |
+| Prometheus | `:9090` | None | Metrics scraping via blackbox exporter |
+| Blackbox Exporter | `:9115` | None | Probes `/health/live` on each service |
+| Jaeger | `:16686` | None | Distributed tracing (no traces yet — OTLP not wired) |
+| Kafka UI | `:8090` | None | Kafka topic/consumer-group inspection |
+| MinIO | `:9001` | `poker_admin` / `poker_minio_pass` | S3-compatible object store (not yet used by platform) |
+| Vault | `:8200` | Token: `dev-root-token` | Secrets management (not yet used by platform) |
+
+### Why Prometheus shows HTTP 200 but no .NET metrics
+
+The `.NET` services expose health checks (`/health/live`) but **not** a Prometheus `/metrics` endpoint. The platform uses the **blackbox exporter** pattern — Prometheus probes each service's health endpoint and records `probe_success{instance=...}` (1=UP, 0=DOWN) and `probe_duration_seconds`. Adding real .NET metrics requires the `OpenTelemetry.Exporter.Prometheus.AspNetCore` NuGet package and `app.UseOpenTelemetryPrometheusScrapingEndpoint()` in each service's `Program.cs`.

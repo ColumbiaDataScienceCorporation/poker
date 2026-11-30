@@ -16,10 +16,9 @@ public sealed record SimulationConfig(
     int    BotsPerTable,
     double SpeedMultiplier  = 1.0,
     SimulationMode Mode     = SimulationMode.SteadyState,
-    // FullDay: compresses 24h of play into SpeedMultiplier×realTime
-    // e.g. SpeedMultiplier=48 → 24h in 30 minutes; =24 → 24h in 60 minutes
     bool   FullDayMode      = false,
-    int    FullDayHours     = 24
+    int    FullDayHours     = 24,
+    bool   PlayMode         = false   // play mode: skip global tables, only practice tables
 );
 
 public sealed record SimulationMetrics(
@@ -27,7 +26,8 @@ public sealed record SimulationMetrics(
     int    ActiveBots,
     long   HandsCompleted,
     double HandsPerMinute,
-    double AvgActionLatencyMs
+    double AvgActionLatencyMs,
+    bool   IsPlayMode = false
 );
 
 public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logger, IHttpClientFactory httpFactory,
@@ -44,6 +44,7 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
     private readonly ConcurrentBag<double> _actionLatencies = [];
     private long   _handsCompleted;
     private bool   _running;
+    private bool   _isPlayMode;
     private SimulationConfig? _config;
     private DateTime _startedAt;
     private CancellationTokenSource _cts = new();
@@ -56,7 +57,7 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
         double hpm     = elapsed > 0 ? _handsCompleted / elapsed : 0;
         double avgLatency = _actionLatencies.Count > 0 ? _actionLatencies.Average() : 0;
         return new SimulationMetrics(_tables.Count, _tables.Values.Sum(t => t.Bots.Count),
-            _handsCompleted, hpm, avgLatency);
+            _handsCompleted, hpm, avgLatency, _isPlayMode);
     }
 
     public async Task StartAsync(SimulationConfig config, CancellationToken ct = default)
@@ -64,11 +65,18 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
         if (_running) throw new InvalidOperationException("Simulation already running.");
         _config    = config;
         _running   = true;
+        _isPlayMode = config.PlayMode;
         _startedAt = DateTime.UtcNow;
         _cts       = new CancellationTokenSource(); // must NOT link to the HTTP request token
 
-        logger.LogInformation("Starting simulation: {TableCount} tables, {BotsPerTable} bots, {Mode}",
-            config.TableCount, config.BotsPerTable, config.Mode);
+        logger.LogInformation("Starting simulation: {TableCount} tables, {BotsPerTable} bots, {Mode}, PlayMode={PlayMode}",
+            config.TableCount, config.BotsPerTable, config.Mode, config.PlayMode);
+
+        if (config.PlayMode)
+        {
+            logger.LogInformation("Play mode: global tables skipped — only practice tables will run");
+            return;
+        }
 
         // Ensure Redis leaderboard is available — connect directly if DI didn't inject it
         if (_leaderboard is null)
@@ -114,11 +122,54 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
     public void Stop()
     {
         _running = false;
+        _isPlayMode = false;
         _cts.Cancel();
         _tables.Clear();
     }
 
-    // Called by the REST endpoint when a human player sends an action
+    // Spawn bots for a single practice table created by a user
+    public async Task StartPracticeTableAsync(Guid tableId, long bigBlind, long buyIn, int botCount)
+    {
+        if (!_running)
+        {
+            _running   = true;
+            _isPlayMode = true;
+            _startedAt = DateTime.UtcNow;
+            _cts       = new CancellationTokenSource();
+            if (_leaderboard is null)
+                try { var mux = StackExchange.Redis.ConnectionMultiplexer.Connect("localhost:6379"); _leaderboard = new RedisLeaderboard(mux); } catch { }
+        }
+        if (_tables.ContainsKey(tableId)) return; // already running
+        var practiceConfig = new SimulationConfig(TableCount: 1, BotsPerTable: botCount,
+            SpeedMultiplier: 1.0, PlayMode: true);
+        // Bots get random IDs for practice tables (not tied to lobby accounts)
+        var bots = Enumerable.Range(0, botCount).Select(i => {
+            var profile = BotProfiles.FromEnum((BotProfile)(i % 5));
+            return new BotPlayer(profile, Guid.NewGuid()) { DisplayNameOverride = $"Bot{i + 1}" };
+        }).ToList();
+        var seats = bots.Select((b, i) => new SeatState
+        {
+            SeatNumber = i, PlayerId = b.PlayerId,
+            DisplayName = b.DisplayNameOverride!, Stack = buyIn
+        }).ToList();
+        long sb = bigBlind / 2;
+        var machine = new GameStateMachine(tableId, seats, sb, bigBlind,
+            actionTimeout: TimeSpan.FromSeconds(30));
+        machine.OnEvent += e =>
+        {
+            if (e.Type == GameEventType.ActionRequired && e.Payload is ActionRequiredPayload ar)
+                _ = ProcessBotActionAsync(tableId, ar, practiceConfig.SpeedMultiplier);
+            if (e.Type == GameEventType.HandComplete && e.Payload is HandCompletePayload hcp)
+            {
+                Interlocked.Increment(ref _handsCompleted);
+                if (_leaderboard is not null) _ = UpdateLeaderboardAsync(hcp);
+            }
+            _ = RelayEventAsync(tableId, e);
+        };
+        _tables[tableId] = (machine, bots);
+        _ = RunTableLoopAsync(tableId, practiceConfig);
+        logger.LogInformation("Practice table {TableId} started with {BotCount} bots", tableId, botCount);
+    }
     public ActionResult ApplyHumanAction(Guid tableId, Guid playerId, PokerPlatform.Domain.Enums.ActionType action, long amount)
     {
         if (!_tables.TryGetValue(tableId, out var entry)) return ActionResult.InvalidAction;

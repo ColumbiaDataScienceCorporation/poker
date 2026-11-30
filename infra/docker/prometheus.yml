@@ -2,18 +2,32 @@ global:
   scrape_interval: 15s
 
 scrape_configs:
-  - job_name: poker-auth
+  # Probe each service health endpoint via blackbox exporter
+  - job_name: poker-services
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
     static_configs:
-      - targets: ['host.docker.internal:5001']
-  - job_name: poker-game-engine
+      - targets:
+          - http://172.31.166.128:5001/health/live
+          - http://172.31.166.128:5002/health/live
+          - http://172.31.166.128:5003/health/live
+          - http://172.31.166.128:5004/health/live
+          - http://172.31.166.128:5005/health/live
+          - http://172.31.166.128:5006/health/live
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+      - source_labels: [__param_target]
+        regex: 'http://172.31.166.128:(500.).*'
+        replacement: 'poker-:${1}'
+        target_label: job
+
+  # Scrape blackbox exporter itself
+  - job_name: blackbox
     static_configs:
-      - targets: ['host.docker.internal:5002']
-  - job_name: poker-lobby
-    static_configs:
-      - targets: ['host.docker.internal:5003']
-  - job_name: poker-player
-    static_configs:
-      - targets: ['host.docker.internal:5004']
-  - job_name: poker-payment
-    static_configs:
-      - targets: ['host.docker.internal:5005']
+      - targets: ['blackbox:9115']

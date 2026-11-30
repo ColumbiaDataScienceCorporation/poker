@@ -17,10 +17,10 @@ public sealed class LobbyBridge(IHttpClientFactory httpFactory, IConfiguration c
     {
         var http = httpFactory.CreateClient();
 
-        // 1. Fetch available lobby tables
+        // 1. Fetch available lobby tables — skip Practice tables (they manage their own bots)
         var tablesResp = await http.GetFromJsonAsync<List<LobbyTableDto>>(
             $"{_lobbyUrl}/api/lobby/tables?limit=100", ct) ?? [];
-        var tables = tablesResp.Take(tableCount).ToList();
+        var tables = tablesResp.Where(t => t.TableType != "Practice").Take(tableCount).ToList();
 
         if (tables.Count == 0)
         {
@@ -111,5 +111,5 @@ public sealed class LobbyBridge(IHttpClientFactory httpFactory, IConfiguration c
         catch { return []; }
     }
 
-    private record LobbyTableDto(Guid Id, long SmallBlind, long BigBlind, long MinBuyIn, long MaxBuyIn, int MaxSeats);
+    private record LobbyTableDto(Guid Id, long SmallBlind, long BigBlind, long MinBuyIn, long MaxBuyIn, int MaxSeats, string? TableType = null);
 }

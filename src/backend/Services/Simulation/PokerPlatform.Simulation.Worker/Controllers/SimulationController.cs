@@ -18,7 +18,8 @@ public sealed class SimulationController(SimulationOrchestrator orchestrator) : 
             SpeedMultiplier: req.SpeedMultiplier,
             Mode:            req.Mode,
             FullDayMode:     req.FullDayMode,
-            FullDayHours:    req.FullDayHours);
+            FullDayHours:    req.FullDayHours,
+            PlayMode:        req.PlayMode);
 
         await orchestrator.StartAsync(config);
         double wallMinutes = req.FullDayMode ? req.FullDayHours * 60 / req.SpeedMultiplier : double.PositiveInfinity;
@@ -54,6 +55,14 @@ public sealed class SimulationController(SimulationOrchestrator orchestrator) : 
             _ => BadRequest(new { error = "Invalid action." })
         };
     }
+    // Start bots for a practice table created by a user
+    [HttpPost("tables/{tableId}/start-practice")]
+    public async Task<IActionResult> StartPractice(Guid tableId,
+        [FromQuery] long bigBlind = 20, [FromQuery] long buyIn = 400000, [FromQuery] int botCount = 2)
+    {
+        await orchestrator.StartPracticeTableAsync(tableId, bigBlind, buyIn, botCount);
+        return Ok(new { status = "practice started", tableId, botCount });
+    }
 }
 
 public sealed record SimHumanActionRequest(Guid PlayerId, string Action, long Amount = 0);
@@ -64,5 +73,6 @@ public sealed record StartSimulationRequest(
     double SpeedMultiplier = 1.0,
     SimulationMode Mode    = SimulationMode.SteadyState,
     bool   FullDayMode     = false,
-    int    FullDayHours    = 24
+    int    FullDayHours    = 24,
+    bool   PlayMode        = false
 );
