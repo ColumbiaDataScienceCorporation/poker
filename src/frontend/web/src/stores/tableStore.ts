@@ -108,30 +108,37 @@ export const useTableStore = create<TableState>(set => ({
           handNumber: payload.handNumber ?? s.handNumber + 1,
           dealerSeat: payload.dealerSeat ?? 0,
           communityCards: [],
-          myCards: [],
+          // Don't clear myCards here — CardsDealt fires in parallel and may arrive first;
+          // clearing here would wipe cards the user just received. Clear on HandComplete instead.
           lastResults: [],
           pot: (payload.smallBlind ?? 0) + (payload.bigBlind ?? 0),  // blind posts aren't PlayerActed events
           handsWatched: s.handsWatched + 1,
           seatActions: {},
           contributions: {},
           nextHandAt: null,
-          // Update seat info from game engine — overwrites lobby data with real player IDs/stacks
-          seats: payload.seats && payload.seats.length > 0
-            ? payload.seats.map((gs: any) => ({
-                seatNumber:  gs.seatNumber,
-                playerId:    gs.playerId,
-                displayName: gs.displayName,
-                stack:       gs.stack ?? 0,
-                currentBet:  0, isFolded: false, isAllIn: false, isDealer: gs.seatNumber === payload.dealerSeat, cards: undefined,
-              }))
-            : s.seats.map(seat => ({ ...seat, isFolded: false, isAllIn: false, currentBet: 0, cards: undefined })),
+          // Merge into existing seats to preserve positions; fall back to sorted create when seats array is empty
+          seats: s.seats.length > 0
+            ? s.seats.map(seat => {
+                const gs = (payload.seats ?? []).find((g: any) => g.seatNumber === seat.seatNumber);
+                return {
+                  ...seat,
+                  isFolded: false, isAllIn: false, currentBet: 0, cards: undefined,
+                  isDealer: seat.seatNumber === payload.dealerSeat,
+                  ...(gs ? { playerId: gs.playerId, displayName: gs.displayName, stack: gs.stack ?? 0 } : {}),
+                };
+              })
+            : (payload.seats ?? []).map((gs: any) => ({
+                seatNumber: gs.seatNumber, playerId: gs.playerId, displayName: gs.displayName,
+                stack: gs.stack ?? 0, currentBet: 0, isFolded: false, isAllIn: false,
+                isDealer: gs.seatNumber === payload.dealerSeat, cards: undefined,
+              })).sort((a: any, b: any) => a.seatNumber - b.seatNumber),
         }));
         break;
       case 'HandComplete':
         set(s => ({
           status: 'Complete',
           actionRequired: null,
-          // Only populate results if we've seen at least one GameStarted (suppress past-hand winners on join)
+          // Don't clear myCards here — keep them visible until CardsDealt for the next hand overwrites them
           lastResults: s.handsWatched > 0 ? (payload.results ?? []) : [],
           contributions: payload.contributions ?? {},
           nextHandAt: Date.now() + 10_000,

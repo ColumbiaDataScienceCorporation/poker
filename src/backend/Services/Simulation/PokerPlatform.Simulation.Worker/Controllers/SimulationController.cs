@@ -63,6 +63,14 @@ public sealed class SimulationController(SimulationOrchestrator orchestrator) : 
         await orchestrator.StartPracticeTableAsync(tableId, bigBlind, buyIn, botCount);
         return Ok(new { status = "practice started", tableId, botCount });
     }
+
+    // Stop and remove a practice table's bots (called when the creator leaves)
+    [HttpDelete("tables/{tableId}")]
+    public IActionResult StopTable(Guid tableId)
+    {
+        orchestrator.StopTable(tableId);
+        return Ok(new { status = "stopped", tableId });
+    }
 }
 
 public sealed record SimHumanActionRequest(Guid PlayerId, string Action, long Amount = 0);

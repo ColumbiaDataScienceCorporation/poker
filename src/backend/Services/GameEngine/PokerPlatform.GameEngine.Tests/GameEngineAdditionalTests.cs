@@ -209,6 +209,11 @@ public class GameIntegrityVerifierTests
 
 // ── GameController ───────────────────────────────────────────────────────────
 
+file sealed class FakeHttpMessageHandler(System.Net.HttpStatusCode status) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage _, CancellationToken __)
+        => Task.FromResult(new HttpResponseMessage(status));
+}
 public class GameControllerTests
 {
     private static (GameController ctrl, TableOrchestrator orch) Build(Guid userId)
@@ -216,8 +221,16 @@ public class GameControllerTests
         var mockHub  = new Moq.Mock<Microsoft.AspNetCore.SignalR.IHubContext<PokerPlatform.GameEngine.API.Hubs.TableHub>>();
         mockHub.Setup(h => h.Clients).Returns(Moq.Mock.Of<Microsoft.AspNetCore.SignalR.IHubClients>());
         var mockLogger = Moq.Mock.Of<Microsoft.Extensions.Logging.ILogger<TableOrchestrator>>();
-        var orch = new TableOrchestrator(mockHub.Object, mockLogger);
-        var ctrl = new GameController(orch);
+        var orch       = new TableOrchestrator(mockHub.Object, mockLogger);
+        var stateCache = new TableStateCache();
+
+        // Simulate simulation worker returning 404 for unknown tables
+        var fakeHandler = new FakeHttpMessageHandler(System.Net.HttpStatusCode.NotFound);
+        var mockHttp    = new Moq.Mock<IHttpClientFactory>();
+        mockHttp.Setup(f => f.CreateClient(Moq.It.IsAny<string>())).Returns(new HttpClient(fakeHandler) { BaseAddress = new Uri("http://localhost") });
+
+        var mockConfig = new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build();
+        var ctrl = new GameController(orch, mockHub.Object, stateCache, mockHttp.Object, mockConfig);
 
         var claims = new System.Security.Claims.ClaimsPrincipal(
             new System.Security.Claims.ClaimsIdentity([
@@ -242,7 +255,7 @@ public class GameControllerTests
     public async Task PostAction_ReturnsNotFound_ForUnknownTable()
     {
         var (ctrl, _) = Build(Guid.NewGuid());
-        var result    = ctrl.PostAction(Guid.NewGuid(), new ActionRequest(PokerPlatform.Domain.Enums.ActionType.Fold));
+        var result    = await ctrl.PostAction(Guid.NewGuid(), new ActionRequest(PokerPlatform.Domain.Enums.ActionType.Fold));
         Assert.IsType<Microsoft.AspNetCore.Mvc.NotFoundObjectResult>(result);
     }
 

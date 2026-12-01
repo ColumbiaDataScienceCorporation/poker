@@ -45,7 +45,7 @@ export function PokerTable({ tableId, isSpectator, tableName, tableMeta, onLeave
 
   const { myCards, communityCards, pot, status, seats, actionRequired,
           dealerSeat, handNumber, lastAction, lastResults, handsWatched,
-          seatActions, activePlayerId, contributions, nextHandAt } = useTableStore();
+          seatActions, activePlayerId, nextHandAt } = useTableStore();
 
   const [dealingCards, setDealingCards]   = useState<DealingCard[]>([]);
   const [animatingBets, setAnimatingBets] = useState<Set<string>>(new Set());
@@ -202,13 +202,12 @@ export function PokerTable({ tableId, isSpectator, tableName, tableMeta, onLeave
                 {!isDealing && seat?.seatNumber === sbSeat && <span style={s.sbBadge}>SB</span>}
                 {!isDealing && seat?.seatNumber === bbSeat && <span style={s.bbBadge}>BB</span>}
 
-                {/* P&L badge — shown during the inter-hand pause */}
-                {seat?.playerId && status === 'Complete' && contributions[seat.playerId] !== undefined && (() => {
-                  const contributed = contributions[seat.playerId] ?? 0;
-                  const won = lastResults.filter(r => r.isWinner && r.playerId.toLowerCase() === seat.playerId!.toLowerCase())
-                                         .reduce((s, r) => s + r.netAmount, 0);
-                  const net = won - contributed;
-                  if (net === 0 && contributed === 0) return null;
+                {/* P&L badge — shown during the inter-hand pause; netAmount is already net profit from backend */}
+                {seat?.playerId && status === 'Complete' && (() => {
+                  const result = lastResults.find(r => r.playerId?.toLowerCase() === seat.playerId?.toLowerCase());
+                  if (!result) return null;
+                  const net = result.netAmount;
+                  if (net === 0) return null;
                   return (
                     <div style={{
                       position: 'absolute', top: -22, left: '50%', transform: 'translateX(-50%)',
@@ -275,16 +274,24 @@ export function PokerTable({ tableId, isSpectator, tableName, tableMeta, onLeave
                 })()}
 
                 {/* My hole cards face-up in my own seat; opponents' face-down */}
-                {seat?.playerId && isMe && myCards.length > 0 && (
-                  <div style={s.cardRow}>
-                    {myCards.map((c, ci) => <CardFace key={ci} card={c} small />)}
-                  </div>
+                {seat?.playerId && isMe && (
+                  (() => {
+                    const cards = myCards.length > 0 ? myCards : (seat.cards ?? []);
+                    return cards.length > 0 ? (
+                      <div style={s.cardRow}>
+                        {cards.map((c, ci) => <CardFace key={ci} card={c} small />)}
+                      </div>
+                    ) : null;
+                  })()
                 )}
                 {seat?.playerId && !isMe && (
                   <div style={s.cardRow}>
                     {seat.cards
                       ? seat.cards.map((c, ci) => <CardFace key={ci} card={c} small />)
-                      : [0,1].map(ci => <CardBack key={ci} small />)
+                      // hide face-down cards for folded seats and after the hand ends
+                      : (!seat.isFolded && status !== 'Complete')
+                        ? [0,1].map(ci => <CardBack key={ci} small />)
+                        : null
                     }
                   </div>
                 )}
@@ -367,21 +374,14 @@ export function PokerTable({ tableId, isSpectator, tableName, tableMeta, onLeave
         )}
       </div>
 
-      {/* Win result overlay — group by player so multi-pot wins show as one line */}
+      {/* Win result overlay */}
       {lastResults.length > 0 && status === 'Complete' && handsWatched > 0 && (
         <div style={s.results}>
-          {Object.values(
-            lastResults.filter(r => r.isWinner && r.netAmount > 0).reduce((acc, r) => {
-              if (!acc[r.playerId]) acc[r.playerId] = { ...r };
-              else acc[r.playerId] = { ...acc[r.playerId], netAmount: acc[r.playerId].netAmount + r.netAmount };
-              return acc;
-            }, {} as Record<string, typeof lastResults[0]>)
-          ).map((r, i) => {
-            const seat = seats.find(s => s.playerId === r.playerId);
+          {lastResults.filter(r => r.netAmount > 0).map((r, i) => {
+            const seatInfo = seats.find(s => s.playerId === r.playerId);
             return (
               <div key={i} style={s.resultRow}>
-                🏆 {seat?.displayName ?? 'Player'} wins ${(r.netAmount / 100).toFixed(2)}
-                {r.handRank && <span style={{ fontSize: 13, color: '#7fb3d3' }}> · {r.handRank}</span>}
+                🏆 {seatInfo?.displayName ?? 'Player'} +${(r.netAmount / 100).toFixed(2)}
               </div>
             );
           })}
@@ -463,9 +463,9 @@ function CardSlot() {
 }
 
 const cardSz = {
-  small: { width: 30, height: 42, borderRadius: 4, border: '1px solid #ccc', background: '#fff', display: 'flex' as const, flexDirection: 'column' as const, alignItems: 'center' as const, justifyContent: 'center' as const, boxShadow: '0 1px 3px rgba(0,0,0,0.5)', flexShrink: 0 },
-  med:   { width: 36, height: 50, borderRadius: 5, border: '1px solid #ccc', background: '#fff', display: 'flex' as const, flexDirection: 'column' as const, alignItems: 'center' as const, justifyContent: 'center' as const, boxShadow: '0 2px 4px rgba(0,0,0,0.5)', flexShrink: 0 },
-  large: { width: 50, height: 70, borderRadius: 7, border: '1px solid #ccc', background: '#fff', display: 'flex' as const, flexDirection: 'column' as const, alignItems: 'center' as const, justifyContent: 'center' as const, boxShadow: '0 3px 8px rgba(0,0,0,0.6)', flexShrink: 0 },
+  small: { width: 38, height: 54, borderRadius: 5, border: '1px solid #ccc', background: '#fff', display: 'flex' as const, flexDirection: 'column' as const, alignItems: 'center' as const, justifyContent: 'center' as const, boxShadow: '0 1px 3px rgba(0,0,0,0.5)', flexShrink: 0 },
+  med:   { width: 46, height: 64, borderRadius: 6, border: '1px solid #ccc', background: '#fff', display: 'flex' as const, flexDirection: 'column' as const, alignItems: 'center' as const, justifyContent: 'center' as const, boxShadow: '0 2px 4px rgba(0,0,0,0.5)', flexShrink: 0 },
+  large: { width: 48, height: 68, borderRadius: 7, border: '1px solid #ccc', background: '#fff', display: 'flex' as const, flexDirection: 'column' as const, alignItems: 'center' as const, justifyContent: 'center' as const, boxShadow: '0 3px 8px rgba(0,0,0,0.6)', flexShrink: 0 },
 };
 
 // ── Styles ─────────────────────────────────────────────────────────────────────

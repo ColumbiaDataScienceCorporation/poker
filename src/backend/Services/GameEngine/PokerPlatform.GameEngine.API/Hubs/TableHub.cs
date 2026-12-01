@@ -36,6 +36,9 @@ public sealed class TableHub(TableStateCache cache) : Hub
         if (!Guid.TryParse(tableId, out var id)) return;
         var snap = cache.Get(id);
         if (snap is null) return;
+        // Replay current seated players first so the UI shows who is at the table between hands
+        foreach (var (_, seat) in snap.Seats)
+            await Clients.Caller.SendAsync("PlayerJoined", seat);
         if (snap.GameStarted.HasValue)
             await Clients.Caller.SendAsync("GameStarted", snap.GameStarted.Value);
         if (snap.StreetAdvanced.HasValue)

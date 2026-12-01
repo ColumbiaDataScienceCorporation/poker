@@ -10,6 +10,7 @@ export function BettingControls({ tableId }: Props) {
   const { actionRequired } = useTableStore();
   const { userId } = useAuthStore();
   const [raiseAmt, setRaiseAmt] = useState(0);
+  const [raiseText, setRaiseText] = useState('');
   const [secondsLeft, setSecondsLeft] = useState(30);
   const [acting, setActing] = useState(false);
 
@@ -28,7 +29,10 @@ export function BettingControls({ tableId }: Props) {
   }, [isMyTurn, actionRequired?.timeoutAt]);
 
   useEffect(() => {
-    if (actionRequired) setRaiseAmt(actionRequired.minRaise);
+    if (actionRequired) {
+      setRaiseAmt(actionRequired.minRaise);
+      setRaiseText((actionRequired.minRaise / 100).toFixed(2));
+    }
   }, [actionRequired?.playerId]);
 
   if (!isMyTurn || !actionRequired) return null;
@@ -73,12 +77,25 @@ export function BettingControls({ tableId }: Props) {
       </div>
       {validActions.includes('Raise') && (
         <div style={raiseRow}>
-          <input type="range" min={minRaise} max={maxRaise} value={Math.max(minRaise, Math.min(maxRaise, raiseAmt))}
-            onChange={e => setRaiseAmt(Number(e.target.value))}
-            style={{ flex: 1, accentColor: '#27ae60' }} />
-          <span style={{ color: '#f1c40f', fontWeight: 700, minWidth: 70, textAlign: 'right' as const }}>
-            {fmt(Math.max(minRaise, Math.min(maxRaise, raiseAmt)))}
-          </span>
+          <input
+            type="text"
+            inputMode="decimal"
+            value={raiseText}
+            onChange={e => {
+              setRaiseText(e.target.value);
+              const cents = Math.round(parseFloat(e.target.value) * 100);
+              if (!isNaN(cents) && cents >= minRaise && cents <= maxRaise)
+                setRaiseAmt(cents);
+            }}
+            onBlur={() => {
+              // Normalise to a valid clamped value on blur
+              const cents = Math.round(parseFloat(raiseText) * 100);
+              const clamped = isNaN(cents) ? minRaise : Math.max(minRaise, Math.min(maxRaise, cents));
+              setRaiseAmt(clamped);
+              setRaiseText((clamped / 100).toFixed(2));
+            }}
+            style={{ flex: 1, padding: '4px 6px', borderRadius: 4, border: '1px solid #2a5a8c', background: '#0a1929', color: '#f1c40f', fontWeight: 700, fontSize: 13, textAlign: 'right' as const }}
+          />
           <button style={btn('green')} disabled={acting} onClick={() => act('Raise', Math.max(minRaise, Math.min(maxRaise, raiseAmt)))}>
             Raise
           </button>

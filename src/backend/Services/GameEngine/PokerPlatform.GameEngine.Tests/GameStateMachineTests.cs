@@ -89,4 +89,71 @@ public class GameStateMachineTests
         long rake = PotCalculator.CalculateRake(50000_00); // $50,000 pot
         Assert.Equal(500_00, rake);                         // capped at $500
     }
+
+    // Regression: BB must get option to raise when everyone limps pre-flop
+    [Fact]
+    public void BigBlind_GetsOptionToRaise_WhenEveryoneLimps()
+    {
+        var seats     = Enumerable.Range(0, 3).Select(i => MakeSeat(i, 1000_00)).ToList();
+        var game      = new GameStateMachine(Guid.NewGuid(), seats, 50, 100);
+        var actorLog  = new List<Guid>();
+        game.OnEvent += e =>
+        {
+            if (e.Payload is ActionRequiredPayload p) actorLog.Add(p.PlayerId);
+        };
+        game.StartHand(0); // dealer=0, SB=1, BB=2, UTG=0
+
+        // UTG and SB both call — BB has NOT yet acted
+        for (int i = 0; i < 2; i++)
+        {
+            var last = actorLog[^1];
+            game.ApplyAction(last, ActionType.Call);
+        }
+
+        // BB must be prompted next (the option)
+        Assert.Equal(seats[2].PlayerId, actorLog[^1]);
+        Assert.Equal(GameStatus.PreFlop, game.Status);
+    }
+
+    // Regression: post-flop every player must get a chance to act, not just the first
+    [Fact]
+    public void PostFlop_SecondPlayer_GetsToAct()
+    {
+        var seats     = Enumerable.Range(0, 2).Select(i => MakeSeat(i, 1000_00)).ToList();
+        var game      = new GameStateMachine(Guid.NewGuid(), seats, 50, 100);
+        var actorLog  = new List<Guid>();
+        game.OnEvent += e =>
+        {
+            if (e.Payload is ActionRequiredPayload p) actorLog.Add(p.PlayerId);
+        };
+        game.StartHand(0);
+        // Drive pre-flop to completion
+        while (game.Status == GameStatus.PreFlop)
+            game.ApplyAction(actorLog[^1], ActionType.Call);
+
+        // Now on flop — first actor checks
+        Assert.Equal(GameStatus.Flop, game.Status);
+        int flopStart = actorLog.Count;
+        game.ApplyAction(actorLog[^1], ActionType.Check);
+
+        // Second player must also be prompted on the flop
+        Assert.True(actorLog.Count > flopStart + 0,  "Second player was never prompted on flop");
+        Assert.Equal(GameStatus.Flop, game.Status); // still on flop until second player acts
+    }
+
+    // Regression: pre-flop action starts at UTG (seat after BB), not at SB
+    [Fact]
+    public void PreFlop_ActionStartsAtUTG_NotSB()
+    {
+        // 4 players: dealer=0, SB=1, BB=2, UTG=3
+        var seats    = Enumerable.Range(0, 4).Select(i => MakeSeat(i, 1000_00)).ToList();
+        var game     = new GameStateMachine(Guid.NewGuid(), seats, 50, 100);
+        Guid? first  = null;
+        game.OnEvent += e =>
+        {
+            if (first is null && e.Payload is ActionRequiredPayload p) first = p.PlayerId;
+        };
+        game.StartHand(0);
+        Assert.Equal(seats[3].PlayerId, first); // seat 3 = UTG
+    }
 }

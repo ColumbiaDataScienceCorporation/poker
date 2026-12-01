@@ -18,10 +18,13 @@ public sealed class GameStateMachine
     private Dictionary<Guid, Card[]> _holeCards = [];
     private int         _dealerIndex;
     private int         _actionIndex;
+    private int         _bbIndex;          // big blind seat index, set each hand
     private long        _currentBet;
     private long        _lastRaiseIncrement;
     private GameStatus  _status = GameStatus.Waiting;
     private DateTimeOffset _actionDeadline;
+    // Tracks which players have voluntarily acted in the current betting round
+    private readonly HashSet<Guid> _actedThisRound = [];
     // Accumulates total chips committed across all streets so Showdown sees the full pot
     private readonly Dictionary<Guid, long> _streetBets = [];
 
@@ -33,6 +36,8 @@ public sealed class GameStateMachine
     public IReadOnlyList<SeatState> ActiveSeatsSnapshot() => _seats.AsReadOnly();
     // Includes sitting-out players so the loop can remove them after a hand ends
     public IReadOnlyList<SeatState> AllSeatsSnapshot() => _seats.AsReadOnly();
+    // Exposed so ProcessBotActionAsync can detect stale auto-folds across streets
+    public DateTimeOffset CurrentActionDeadline => _actionDeadline;
 
     // Add a player between hands; no-op if already seated
     public void JoinSeat(SeatState seat)
@@ -88,16 +93,18 @@ public sealed class GameStateMachine
             s.IsFolded   = false;
             s.IsAllIn    = false;
         }
+        _actedThisRound.Clear();
 
         PostBlinds();
         DealHoleCards();
         _status = GameStatus.PreFlop;
-        _actionIndex = GetNextActiveIndex(GetIndex("UTG"));
+        // Pre-flop starts at UTG (seat after BB); in heads-up this is the SB/non-dealer
+        _actionIndex = GetNextActiveIndex(_bbIndex);
 
         // Broadcast table state so spectators/new joiners can populate the view
         OnEvent?.Invoke(new GameEvent(GameEventType.GameStarted, TableId, HandNumber,
             new GameStartedPayload(
-                HandNumber, _dealerIndex, _smallBlind, _bigBlind,
+                HandNumber, _seats[_dealerIndex].SeatNumber, _smallBlind, _bigBlind,
                 _seats.Where(s => !s.IsSittingOut)
                       .Select(s => new SeatSnapshot(s.SeatNumber, s.PlayerId, s.DisplayName, s.Stack))
                       .ToList())));
@@ -128,6 +135,7 @@ public sealed class GameStateMachine
             case ActionType.Check:
                 if (_currentBet > seat.CurrentBet)
                     return ActionResult.InvalidAction;
+                _actedThisRound.Add(playerId);
                 break;
 
             case ActionType.Call:
@@ -135,6 +143,7 @@ public sealed class GameStateMachine
                 seat.Stack      -= callAmount;
                 seat.CurrentBet += callAmount;
                 if (seat.Stack == 0) seat.IsAllIn = true;
+                _actedThisRound.Add(playerId);
                 break;
 
             case ActionType.Raise:
@@ -147,6 +156,8 @@ public sealed class GameStateMachine
                 seat.Stack         -= raiseTotal - seat.CurrentBet;
                 seat.CurrentBet     = raiseTotal;
                 if (seat.Stack == 0) seat.IsAllIn = true;
+                _actedThisRound.Clear(); // raise reopens action for everyone else
+                _actedThisRound.Add(playerId);
                 break;
 
             case ActionType.AllIn:
@@ -155,10 +166,12 @@ public sealed class GameStateMachine
                 {
                     _lastRaiseIncrement = allInTotal - _currentBet;
                     _currentBet         = allInTotal;
+                    _actedThisRound.Clear(); // all-in that raises reopens action
                 }
                 seat.CurrentBet += seat.Stack;
                 seat.Stack       = 0;
                 seat.IsAllIn     = true;
+                _actedThisRound.Add(playerId);
                 break;
         }
 
@@ -173,6 +186,7 @@ public sealed class GameStateMachine
     {
         int sbIndex = GetNextActiveIndex(_dealerIndex);
         int bbIndex = GetNextActiveIndex(sbIndex);
+        _bbIndex = bbIndex;
 
         PostBlind(_seats[sbIndex], _smallBlind);
         PostBlind(_seats[bbIndex], _bigBlind);
@@ -199,6 +213,13 @@ public sealed class GameStateMachine
 
     private void AdvanceAction()
     {
+        // If all but one player has folded, end the hand immediately
+        if (ActiveSeats().Count() <= 1)
+        {
+            AdvanceStreet();
+            return;
+        }
+
         int next = GetNextActiveIndex(_actionIndex);
 
         // Check if betting round is complete (everyone has acted and matched the bet)
@@ -216,11 +237,13 @@ public sealed class GameStateMachine
     {
         var active = ActiveSeats().Where(s => !s.IsAllIn).ToList();
         if (active.Count == 0) return true;
-        return active.All(s => s.CurrentBet == _currentBet);
+        // Every non-all-in player must have both matched the bet and voluntarily acted this round
+        return active.All(s => s.CurrentBet == _currentBet && _actedThisRound.Contains(s.PlayerId));
     }
 
     private void AdvanceStreet()
     {
+        _actedThisRound.Clear();
         // Accumulate this street's bets into the running total before resetting
         foreach (var s in _seats)
             if (s.CurrentBet > 0)
@@ -320,10 +343,21 @@ public sealed class GameStateMachine
                 results.Add(new HandResult(e.Seat.PlayerId, 0, e.Eval.Rank, false));
         }
 
-        // Capture each player's total contribution before distributing chips
-        var contributions = (IReadOnlyDictionary<Guid, long>)
-            _seats.Where(s => s.CurrentBet > 0)
-                  .ToDictionary(s => s.PlayerId, s => s.CurrentBet);
+        // Capture each player's total contribution BEFORE chip distribution (CurrentBet = restored total)
+        var playerContributions = _seats.ToDictionary(s => s.PlayerId, s => s.CurrentBet);
+
+        // Aggregate per-player awards across all pots, then subtract own contribution for net profit
+        var awardsPerPlayer = results.GroupBy(r => r.PlayerId)
+            .ToDictionary(g => g.Key, g => g.Sum(r => r.NetAmount));
+
+        var finalResults = _seats.Select(s =>
+        {
+            var award        = awardsPerPlayer.GetValueOrDefault(s.PlayerId, 0L);
+            var contribution = playerContributions.GetValueOrDefault(s.PlayerId, 0L);
+            var netProfit    = award - contribution;
+            var handRank     = results.FirstOrDefault(r => r.PlayerId == s.PlayerId && r.HandRank.HasValue)?.HandRank;
+            return new HandResult(s.PlayerId, netProfit, handRank, netProfit > 0);
+        }).ToList();
 
         _status = GameStatus.Complete;
 
@@ -334,7 +368,7 @@ public sealed class GameStateMachine
             : null;
 
         OnEvent?.Invoke(new GameEvent(GameEventType.HandComplete, TableId, HandNumber,
-            new HandCompletePayload(results.AsReadOnly(), _communityCards.ToArray(), _bigBlind, showdownHands, contributions)));
+            new HandCompletePayload(finalResults.AsReadOnly(), _communityCards.ToArray(), _bigBlind, showdownHands, playerContributions)));
     }
 
     private void AutoFold(SeatState seat)
@@ -387,7 +421,6 @@ public sealed class GameStateMachine
         return from;
     }
 
-    private int GetIndex(string position) => _dealerIndex; // simplified; full position mapping omitted
 }
 
 public enum ActionResult { Ok, NotYourTurn, InvalidAction, TimedOut }

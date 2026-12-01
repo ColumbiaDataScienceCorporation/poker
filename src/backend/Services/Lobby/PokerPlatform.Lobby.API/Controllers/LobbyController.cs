@@ -75,13 +75,31 @@ public sealed class LobbyController(LobbyDbContext db, IHttpClientFactory http,
     public async Task<IActionResult> LeaveTable(Guid id)
     {
         var playerId = Guid.Parse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
-        var seat = await db.TableSeats.FirstOrDefaultAsync(s => s.TableId == id && s.PlayerId == playerId);
+        var table = await db.Tables.Include(t => t.Seats).FirstOrDefaultAsync(t => t.Id == id);
+        if (table is null) return NotFound();
+
+        var seat = table.Seats.FirstOrDefault(s => s.PlayerId == playerId);
         if (seat is null) return NotFound();
 
         seat.PlayerId    = null;
         seat.DisplayName = null;
         seat.Stack       = 0;
         await db.SaveChangesAsync();
+
+        // Delete practice tables when the leaving player was the last human
+        if (table.TableType == PokerPlatform.Domain.Enums.TableType.Practice)
+        {
+            bool anyHumansLeft = table.Seats.Any(s => s.PlayerId.HasValue && s.PlayerId != playerId);
+            if (!anyHumansLeft)
+            {
+                db.Tables.Remove(table);
+                await db.SaveChangesAsync();
+                // Signal simulation to stop bots for this table
+                var simUrl = config["ServiceUrls:Simulation"] ?? "http://localhost:5006";
+                _ = http.CreateClient().DeleteAsync($"{simUrl}/api/simulation/tables/{id}");
+            }
+        }
+
         return Ok();
     }
 

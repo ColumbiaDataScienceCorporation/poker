@@ -147,9 +147,10 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
             var profile = BotProfiles.FromEnum((BotProfile)(i % 5));
             return new BotPlayer(profile, Guid.NewGuid()) { DisplayNameOverride = $"Bot{i + 1}" };
         }).ToList();
+        // Lobby creates seats 1..N; seats 1-3 are reserved for humans, so bots start at seat 4
         var seats = bots.Select((b, i) => new SeatState
         {
-            SeatNumber = i, PlayerId = b.PlayerId,
+            SeatNumber = i + 4, PlayerId = b.PlayerId,
             DisplayName = b.DisplayNameOverride!, Stack = buyIn
         }).ToList();
         long sb = bigBlind / 2;
@@ -167,14 +168,32 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
             _ = RelayEventAsync(tableId, e);
         };
         _tables[tableId] = (machine, bots);
-        _ = RunTableLoopAsync(tableId, practiceConfig);
-        logger.LogInformation("Practice table {TableId} started with {BotCount} bots", tableId, botCount);
+        // Notify the game engine so the TableStateCache has the bots before the user even connects
+        _ = Task.Run(async () =>
+        {
+            foreach (var seat in seats)
+            {
+                var body = JsonSerializer.Serialize(
+                    new { seatNumber = seat.SeatNumber, playerId = seat.PlayerId, displayName = seat.DisplayName, stack = seat.Stack },
+                    _relayJson);
+                try { await httpFactory.CreateClient().PostAsync($"{_gameEngineUrl}/api/games/internal/{tableId}/event?eventName=PlayerJoined",
+                    new StringContent(body, Encoding.UTF8, "application/json")); } catch { }
+            }
+        });
+        // Delay first hand so the user has time to navigate to the table and connect to SignalR
+        _ = Task.Run(async () => { await Task.Delay(6000, _cts.Token); _ = RunTableLoopAsync(tableId, practiceConfig); });
+        logger.LogInformation("Practice table {TableId} started with {BotCount} bots (first hand in 6s)", tableId, botCount);
     }
+
     public ActionResult ApplyHumanAction(Guid tableId, Guid playerId, PokerPlatform.Domain.Enums.ActionType action, long amount)
     {
         if (!_tables.TryGetValue(tableId, out var entry)) return ActionResult.InvalidAction;
         return entry.Machine.ApplyAction(playerId, action, amount);
     }
+
+    // Remove a single table's game machine (practice table cleaned up when creator leaves)
+    public void StopTable(Guid tableId) =>
+        _tables.TryRemove(tableId, out _);
 
     private void SpawnTable(SimulationConfig config)
         => SpawnTable(config, Guid.NewGuid(), 100, 10000_00, []);
@@ -313,6 +332,10 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
             _ => (null, null)
         };
         if (name is null || payload is null) return;
+        // ActionRequired relays with a brief delay so StreetAdvanced/GameStarted (fired just before it
+        // in the same synchronous block) always arrives at the browser first, preventing the race where
+        // StreetAdvanced clears the ActionRequired that already arrived.
+        if (name == "ActionRequired") await Task.Delay(80);
         var body = JsonSerializer.Serialize(payload, _relayJson);
         var dest = $"{_gameEngineUrl}/api/games/internal/{tableId}/event?eventName={name}";
         for (int attempt = 0; attempt < 2; attempt++)
@@ -339,11 +362,13 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
             var delay = ar.TimeoutAt - DateTimeOffset.UtcNow;
             if (delay > TimeSpan.Zero)
                 try { await Task.Delay(delay, _cts.Token); } catch (OperationCanceledException) { return; }
-            // Only fold if the seat is still active (not sitting-out/removed — they may have left mid-hand)
             if (_tables.TryGetValue(tableId, out var e2))
             {
                 var humanSeat = e2.Machine.AllSeatsSnapshot().FirstOrDefault(s => s.PlayerId == ar.PlayerId);
-                if (humanSeat is { IsSittingOut: false })
+                // Skip if the action deadline has advanced past ar.TimeoutAt — the action moved to a new street
+                // and this timer is stale. Without this check, the user gets folded on a later street.
+                if (humanSeat is { IsSittingOut: false } &&
+                    e2.Machine.CurrentActionDeadline <= ar.TimeoutAt)
                     e2.Machine.ApplyAction(ar.PlayerId, PokerPlatform.Domain.Enums.ActionType.Fold, 0);
             }
             return;
