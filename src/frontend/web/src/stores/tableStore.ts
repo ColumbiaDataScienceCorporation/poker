@@ -143,9 +143,10 @@ export const useTableStore = create<TableState>(set => ({
           contributions: payload.contributions ?? {},
           nextHandAt: Date.now() + 10_000,
           seats: s.seats.map(seat => {
-            if (!seat.playerId || !payload.showdownHands) return seat;
-            const cards = payload.showdownHands[seat.playerId];
-            return cards ? { ...seat, cards } : seat;
+            if (!seat.playerId) return seat;
+            const finalStack = payload.finalStacks?.[seat.playerId];
+            const cards = payload.showdownHands?.[seat.playerId];
+            return { ...seat, ...(finalStack !== undefined ? { stack: finalStack } : {}), ...(cards ? { cards } : {}) };
           }),
         }));
         break;

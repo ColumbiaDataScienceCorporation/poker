@@ -195,6 +195,13 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
     public void StopTable(Guid tableId) =>
         _tables.TryRemove(tableId, out _);
 
+    // Call LeaveSeat on the game machine so a mid-hand departure triggers sitting-out / auto-fold
+    public void RemovePlayer(Guid tableId, Guid playerId)
+    {
+        if (_tables.TryGetValue(tableId, out var entry))
+            entry.Machine.LeaveSeat(playerId);
+    }
+
     private void SpawnTable(SimulationConfig config)
         => SpawnTable(config, Guid.NewGuid(), 100, 10000_00, []);
 
@@ -277,6 +284,15 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
                     foreach (var pid in inGame)
                         if (!humans.Any(h => h.PlayerId == pid))
                             machine.LeaveSeat(pid); // fully removes now that status is Complete
+                }
+
+                // Wait quietly if fewer than 2 active players — no hand can start yet
+                var activePlayers = machine.ActiveSeatsSnapshot()
+                    .Where(s => !s.IsSittingOut && s.Stack > 0).ToList();
+                if (activePlayers.Count < 2)
+                {
+                    await Task.Delay(5000, _cts.Token);
+                    continue;
                 }
 
                 machine.StartHand(handCount % Math.Max(1, bots.Count));

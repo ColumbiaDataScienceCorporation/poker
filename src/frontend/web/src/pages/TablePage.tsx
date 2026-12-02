@@ -74,6 +74,8 @@ export function TablePage() {
     setLeaving(true);
     try { if (id) await lobbyApi.leaveTable(id); } catch { /* ignore */ }
     finally { setLeaving(false); }
+    // Remove cached table data so re-entry never auto-skips the join dialog with stale seat info
+    if (id) queryClient.removeQueries({ queryKey: ['table', id] });
     setConfirmLeave(false);
     navigate('/lobby');
   }
@@ -87,6 +89,7 @@ export function TablePage() {
     queryKey: ['table', id],
     queryFn:  () => id ? lobbyApi.getTable(id).then(r => r.data) : null,
     enabled:  !!id,
+    staleTime: 0,  // always fetch fresh on mount so stale cache can't auto-seat the user
   });
 
   // Seed seats from lobby data; auto-enter player mode if already seated

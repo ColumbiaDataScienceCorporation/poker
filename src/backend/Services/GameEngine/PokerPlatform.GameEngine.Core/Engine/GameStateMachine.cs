@@ -361,6 +361,10 @@ public sealed class GameStateMachine
 
         _status = GameStatus.Complete;
 
+        // Final stacks after pot distribution — sent so the frontend can display correct totals immediately
+        var finalStacks = (IReadOnlyDictionary<Guid, long>)
+            _seats.ToDictionary(s => s.PlayerId, s => s.Stack);
+
         // Build showdown hands: expose hole cards for every player who reached showdown
         var showdownHands = activePlayers.Count > 1
             ? (IReadOnlyDictionary<Guid, Domain.Cards.Card[]>)
@@ -368,7 +372,7 @@ public sealed class GameStateMachine
             : null;
 
         OnEvent?.Invoke(new GameEvent(GameEventType.HandComplete, TableId, HandNumber,
-            new HandCompletePayload(finalResults.AsReadOnly(), _communityCards.ToArray(), _bigBlind, showdownHands, playerContributions)));
+            new HandCompletePayload(finalResults.AsReadOnly(), _communityCards.ToArray(), _bigBlind, showdownHands, playerContributions, finalStacks)));
     }
 
     private void AutoFold(SeatState seat)

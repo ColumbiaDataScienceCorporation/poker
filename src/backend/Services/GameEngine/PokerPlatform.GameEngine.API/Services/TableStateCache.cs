@@ -47,7 +47,7 @@ public sealed class TableStateCache
             case "PlayerActed":
                 return s with { ActionRequired = null };
             case "HandComplete":
-                return s with { GameStarted = null, ActionRequired = null };
+                return s with { GameStarted = null, StreetAdvanced = null, ActionRequired = null };
             default:
                 return s;
         }

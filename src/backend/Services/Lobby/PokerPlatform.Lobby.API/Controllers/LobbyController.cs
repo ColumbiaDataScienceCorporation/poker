@@ -67,6 +67,17 @@ public sealed class LobbyController(LobbyDbContext db, IHttpClientFactory http,
         // Notify game engine so all table clients see the new seat immediately
         _ = NotifyPlayerJoinedAsync(id, freeSeat.SeatNumber, playerId, req.DisplayName, req.BuyIn);
 
+        // Start a game machine for non-practice tables when 2+ humans are seated and no simulation is running yet
+        int occupiedCount = table.Seats.Count(s => s.PlayerId != null);
+        if (occupiedCount >= 2 && table.TableType != PokerPlatform.Domain.Enums.TableType.Practice)
+        {
+            var simUrl = config["ServiceUrls:Simulation"] ?? "http://localhost:5006";
+            long buyin = table.MaxBuyIn > 0 ? table.MaxBuyIn : table.BigBlind * 100;
+            _ = http.CreateClient().PostAsync(
+                $"{simUrl}/api/simulation/tables/{table.Id}/start-practice?bigBlind={table.BigBlind}&buyIn={buyin}&botCount=0",
+                null);
+        }
+
         return Ok(new { SeatNumber = freeSeat.SeatNumber });
     }
 
@@ -85,6 +96,13 @@ public sealed class LobbyController(LobbyDbContext db, IHttpClientFactory http,
         seat.DisplayName = null;
         seat.Stack       = 0;
         await db.SaveChangesAsync();
+
+        // Always notify game engine so the seat clears on all clients immediately
+        _ = NotifyPlayerLeftAsync(id, seat.SeatNumber);
+
+        // Notify simulation to call LeaveSeat (handles mid-hand sitting-out)
+        var simUrl2 = config["ServiceUrls:Simulation"] ?? "http://localhost:5006";
+        _ = http.CreateClient().DeleteAsync($"{simUrl2}/api/simulation/tables/{id}/player/{playerId}");
 
         // Delete practice tables when the leaving player was the last human
         if (table.TableType == PokerPlatform.Domain.Enums.TableType.Practice)
@@ -162,6 +180,19 @@ public sealed class LobbyController(LobbyDbContext db, IHttpClientFactory http,
             null);
 
         return Ok(new { TableId = table.Id, SeatNumber = creatorSeat.SeatNumber, Name = table.Name });
+    }
+
+    private async Task NotifyPlayerLeftAsync(Guid tableId, int seatNumber)
+    {
+        var gameEngineUrl = config["ServiceUrls:GameEngine"] ?? "http://localhost:5002";
+        var payload = JsonSerializer.Serialize(new { seatNumber });
+        try
+        {
+            await http.CreateClient().PostAsync(
+                $"{gameEngineUrl}/api/games/internal/{tableId}/event?eventName=PlayerLeft",
+                new StringContent(payload, Encoding.UTF8, "application/json"));
+        }
+        catch { /* best-effort */ }
     }
 
     private async Task NotifyPlayerJoinedAsync(Guid tableId, int seatNumber, Guid playerId, string displayName, long stack)

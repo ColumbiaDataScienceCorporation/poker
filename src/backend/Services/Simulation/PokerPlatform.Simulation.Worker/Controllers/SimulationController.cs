@@ -71,6 +71,14 @@ public sealed class SimulationController(SimulationOrchestrator orchestrator) : 
         orchestrator.StopTable(tableId);
         return Ok(new { status = "stopped", tableId });
     }
+
+    // Remove a single player from a running table (lobby leave — triggers LeaveSeat mid-hand)
+    [HttpDelete("tables/{tableId}/player/{playerId}")]
+    public IActionResult RemovePlayer(Guid tableId, Guid playerId)
+    {
+        orchestrator.RemovePlayer(tableId, playerId);
+        return Ok(new { status = "removed", tableId, playerId });
+    }
 }
 
 public sealed record SimHumanActionRequest(Guid PlayerId, string Action, long Amount = 0);
