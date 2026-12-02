@@ -367,7 +367,88 @@ flowchart TD
 
 ---
 
-## 7. Simulation Engine (`PokerPlatform.Simulation.Worker`)
+## 7. Player Service (`PokerPlatform.Player.API`)
+
+**Port:** `5004` · **Database:** `poker_player` (PostgreSQL) · **External:** Redis (leaderboard)
+
+Manages player profiles, lifetime stats, and leaderboards. It is the only service that never touches game state directly — it derives everything from Kafka events published by the Game Engine.
+
+### Data Model
+
+```mermaid
+erDiagram
+    PlayerEntity {
+        Guid   Id          PK
+        string Username    UK
+        string DisplayName
+        string AvatarUrl   "nullable"
+        string CountryCode "nullable (ISO 3166-1 alpha-2)"
+        DateTime CreatedAt
+    }
+    PlayerStatsEntity {
+        Guid    PlayerId    PK FK
+        decimal Vpip        "voluntarily put $ in pre-flop %"
+        decimal Pfr         "pre-flop raise %"
+        decimal AggressionFactor
+        decimal WinRateBb100 "running weighted average"
+        int     TotalHandsPlayed
+        DateTime UpdatedAt
+    }
+    PlayerEntity ||--|| PlayerStatsEntity : "has stats"
+```
+
+### REST Endpoints
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| `GET` | `/api/players/me` | JWT | Own profile + stats. Auto-creates record on first call using JWT claims. |
+| `PUT` | `/api/players/me` | JWT | Update `DisplayName`, `AvatarUrl`, or `CountryCode`. |
+| `GET` | `/api/players/{id}` | Public | Public profile + stats for any player. |
+| `GET` | `/api/players/{id}/stats` | Public | Lifetime stats only. |
+| `POST` | `/api/players/internal/upsert` | Internal | Called by Auth service on registration to sync the new account into the player DB. |
+| `GET` | `/api/leaderboard` | Public | Top-N players by metric. Query params: `metric` (`WinRateBb100`\|`TotalProfit`\|`HandsPlayed`\|`Vpip`), `limit` (1–100, default 20). Resolves display names from PostgreSQL. |
+| `GET` | `/api/leaderboard/player/{id}` | Public | All leaderboard ranks + scores for one player. |
+
+### Stats Pipeline
+
+```mermaid
+sequenceDiagram
+    participant GE as Game Engine
+    participant Kafka as Kafka (game.hand.completed)
+    participant HC as HandCompletedConsumer
+    participant DB as PostgreSQL (poker_player)
+    participant Redis as Redis (sorted sets)
+
+    GE->>Kafka: Publish HandCompleted{results, bigBlind}
+    HC->>Kafka: Consume (group: player-stats-updater)
+    loop per HandResult
+        HC->>DB: UPSERT PlayerStatsEntity (VPIP, PFR, WinRateBb100)
+        HC->>Redis: ZINCRBY HandsPlayed +1
+        HC->>Redis: ZINCRBY TotalProfit +netAmount
+        HC->>Redis: ZADD WinRateBb100 (rolling weighted avg)
+    end
+```
+
+The consumer uses `EnableAutoCommit = false` and commits only after every result is persisted, so a crash never loses a hand.
+
+### Leaderboard Storage (Redis)
+
+Each metric is a Redis sorted-set keyed `"{MetricName}"` (e.g. `"WinRateBb100"`). Members are player GUIDs; scores are doubles. `ZRANGEBYSCORE` / `ZRANK` give O(log N) rank lookups.
+
+```
+WinRateBb100   → { "player-guid": 42.3, ... }   higher = better
+TotalProfit    → { "player-guid": 150000, ... }  cents
+HandsPlayed    → { "player-guid": 847, ... }     count
+Vpip           → { "player-guid": 28.5, ... }    percent
+```
+
+### Auto-create on First Visit
+
+`GET /api/players/me` creates the `PlayerEntity` on demand using the `display_name` claim from the JWT. This means no explicit registration step is needed after Auth signup — the player record materialises the first time the profile page is viewed.
+
+---
+
+## 8. Simulation Engine (`PokerPlatform.Simulation.Worker`)
 
 ### Bot Architecture
 
@@ -453,7 +534,7 @@ gantt
 
 ---
 
-## 8. Infrastructure Shared Library (`PokerPlatform.Infrastructure`)
+## 9. Infrastructure Shared Library (`PokerPlatform.Infrastructure`)
 
 ### Kafka Helpers
 
@@ -504,7 +585,7 @@ flowchart LR
 
 ---
 
-## 9. Kafka Topics & Event Flow
+## 10. Kafka Topics & Event Flow
 
 ```mermaid
 flowchart TD
@@ -533,7 +614,7 @@ flowchart TD
 
 ---
 
-## 10. Database Schema Summary
+## 11. Database Schema Summary
 
 ```mermaid
 erDiagram
@@ -600,7 +681,7 @@ All monetary values are stored as **cents (integer)** — `$10.50` → `1050` �
 
 ---
 
-## 11. Runtime Architecture (as-built)
+## 12. Runtime Architecture (as-built)
 
 ### Process Map
 
@@ -677,7 +758,7 @@ Browser clients
 
 ---
 
-## 12. Play Mode vs Simulation Mode
+## 13. Play Mode vs Simulation Mode
 
 The platform supports two runtime modes, controlled by the startup script flag:
 
@@ -713,7 +794,7 @@ Frontend reads `GET /api/simulation/metrics` → `isPlayMode` field.
 
 ---
 
-## 13. Human Player Integration
+## 14. Human Player Integration
 
 When a human joins a simulation-managed table:
 
@@ -732,7 +813,7 @@ When a human joins a simulation-managed table:
 
 ---
 
-## 14. Observability Stack
+## 15. Observability Stack
 
 | Tool | URL | Auth | Purpose |
 |------|-----|------|---------|
