@@ -31,7 +31,7 @@ Card (readonly record struct)
 
 ## 2. Game Engine Core (`PokerPlatform.GameEngine.Core`)
 
-The authoritative poker logic. Stateless except for the in-memory table instances managed by the API layer.
+The authoritative poker logic. **Stateful in-process** — `TableOrchestrator` (in the API layer) holds a live `GameStateMachine` per table in a `ConcurrentDictionary`. Each machine owns the deck, hole cards, community cards, street state, and all player stacks entirely in memory. Because state lives in-process, the Game Engine API cannot be horizontally scaled without sticky routing or an external state store; a single instance is sufficient for the current deployment.
 
 ### 2.1 Deck
 
