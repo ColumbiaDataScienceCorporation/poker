@@ -551,3 +551,163 @@ A: Expose a `/api/simulation/metrics` endpoint that includes per-table `LastHand
 
 **Q: What would a production deployment look like for this system?**
 A: Kubernetes: each service as a Deployment with `readinessProbe` on `/health/live`. PostgreSQL as a managed service (AWS RDS / Azure Database). Redis Cluster for HA leaderboard. Kafka with 3-broker replication. The Simulation Worker and Game Engine API are co-located (or at least sticky-routed) because of the in-process state coupling. Secret management via Vault (already in the docker-compose). CI: automated `dotnet test` + container image build on every PR. CD: Helm chart with rolling deployment, automated smoke test against `/health/live`.
+
+---
+
+## 12. Technology Choices — Rationale & Alternatives
+
+Each table shows the technology used, why it was chosen, and its trade-offs against the most common alternatives.
+
+---
+
+### 12.1 SignalR (ASP.NET Core)
+
+**Used for:** Pushing game events (ActionRequired, StreetAdvanced, PlayerActed, etc.) to browser clients in real time.
+
+| Technology | Transport | Pros | Cons |
+|---|---|---|---|
+| **SignalR** ✓ | WebSocket (falls back to Server-Sent Events / long-poll) | First-class .NET integration; hub model maps cleanly to table groups; automatic fallback; built-in JWT auth via `accessTokenFactory` | Single-instance only without Redis backplane; not suitable for binary game state sync at high frequency |
+| **Raw WebSocket** | WebSocket | Full protocol control; lower overhead than SignalR envelope | No group management, no fallback, reconnect must be hand-rolled |
+| **Server-Sent Events (SSE)** | HTTP/1.1 unidirectional | Simple; works through most proxies without upgrade; no library needed | Server→client only; client actions still need REST; no multiplexing per connection |
+| **gRPC streaming** | HTTP/2 bidirectional | Strongly typed (Protobuf); low overhead; bidirectional streaming | Poor browser support (needs gRPC-Web proxy); complex client library; harder to debug |
+| **Socket.IO** | WebSocket + polling | Dominant in Node.js ecosystem; rooms built in | Node.js only server-side; would require a separate process or sidecar |
+
+**Why SignalR here:** The backend is 100% .NET, the hub group abstraction maps directly to `table:{id}` broadcast groups, and fallback transports let it work through corporate proxies. The in-process singleton constraint (no Redis backplane) is acceptable for a single-instance MVP.
+
+---
+
+### 12.2 Kafka (Apache Kafka 4.0 KRaft)
+
+**Used for:** Publishing `game.hand.completed` events that the Player service consumes to update stats and leaderboards.
+
+| Technology | Model | Pros | Cons |
+|---|---|---|---|
+| **Kafka** ✓ | Partitioned log, durable, consumer groups | Durable replay; at-least-once delivery; consumer group offset tracking makes stats pipeline restartable from scratch; high throughput | Operational complexity; requires separate broker cluster; overkill for low message rates |
+| **RabbitMQ** | Broker-based queue, AMQP | Simpler ops; push-based delivery; flexible routing (exchanges, bindings) | Messages deleted after ack (no replay); redelivery on crash needs dead-letter queue config |
+| **Azure Service Bus / AWS SQS** | Managed queue/topic | Zero ops; built-in dead-letter; ordering per session | Cloud vendor lock-in; latency higher than local; cost at scale |
+| **In-process `Channel<T>`** | In-memory queue | Zero latency; zero ops | Lost on process restart; no cross-service delivery |
+| **Direct HTTP call** | Synchronous | Simplest; no middleware | Tight coupling; backpressure blocks game hot path; stats update is on the critical path |
+
+**Why Kafka here:** The `AutoOffsetReset.Earliest` + `EnableAutoCommit = false` pattern lets the stats consumer replay all historical hands on restart — a self-healing mechanism for data loss events. Durable log storage is a correctness requirement for a gambling platform.
+
+---
+
+### 12.3 Redis
+
+**Used for:** Leaderboard sorted sets and generic key-value cache.
+
+| Technology | Data structure | Pros | Cons |
+|---|---|---|---|
+| **Redis** ✓ | In-memory, sorted sets, strings, hashes | O(log N) rank queries via `ZRANK`; `ZINCRBY` is atomic; sub-millisecond reads; sorted-set semantics match leaderboard exactly | In-memory only (data lost on restart without AOF/RDB); not suited for complex relational queries |
+| **PostgreSQL** | Relational | Durable; SQL aggregates for ranking (`RANK() OVER`) | Much slower for top-N queries on write-heavy leaderboards; requires periodic materialised view refresh |
+| **DynamoDB / Cosmos DB** | NoSQL document/key-value | Managed; global distribution; auto-scaling | Leaderboard requires complex secondary index design; sorted-set semantics not native |
+| **Memcached** | In-memory key-value | Faster than Redis for simple get/set | No sorted sets; no atomic increment; no Lua scripting |
+
+**Why Redis here:** `ZRANGEBYSCORE` / `ZINCRBY` are native O(log N) operations that match the leaderboard use case exactly. The Simulation Worker also calls `RedisLeaderboard` directly after each hand without a Kafka round-trip, enabling near-real-time rank updates.
+
+---
+
+### 12.4 PostgreSQL
+
+**Used for:** Persistent storage for Auth (`poker_auth`), Lobby (`poker_lobby`), Player profiles (`poker_player`), and Payment (`poker_payment`) — four independent databases, one per service.
+
+| Technology | Type | Pros | Cons |
+|---|---|---|---|
+| **PostgreSQL** ✓ | Relational RDBMS | ACID transactions; EF Core first-class support; JSONB for schemaless columns; row-level security available | Vertical scaling only without Citus/partitioning; write contention on hot tables (e.g., seat assignment) |
+| **Microsoft SQL Server** | Relational RDBMS | Deep EF Core integration; Azure-native | License cost; Linux support improving but historically weaker |
+| **MySQL / MariaDB** | Relational RDBMS | Wide hosting support; familiar | Weaker window function support; different EF Core provider semantics |
+| **MongoDB** | Document store | Schema flexibility; horizontal scale | No native joins; transactions added later (less mature); EF Core support via MongoDB EF provider is limited |
+| **SQLite** | Embedded | Zero ops for dev/test | Not suitable for concurrent multi-process writes; no connection pooling |
+
+**Why four separate databases:** Each service owns its schema and can evolve independently. A lobby schema migration never risks a player stats regression. The downside is no cross-service joins — the Player service resolves display names by joining its own `Players` table against Redis member IDs, not by querying the Auth database.
+
+---
+
+### 12.5 ASP.NET Core Identity
+
+**Used for:** User registration, password hashing, and role management in the Auth service.
+
+| Technology | Pros | Cons |
+|---|---|---|
+| **ASP.NET Core Identity** ✓ | Built-in; EF Core integration; `UserManager<T>` abstracts password hashing (BCrypt/Argon2 depending on version); roles, claims, and two-factor built in | Heavy for simple use cases; generates many EF migrations; `ApplicationUser` inheritance is rigid |
+| **Custom user table + BCrypt.Net** | Minimal; full control | Re-implementing password hashing, lockout, and claim generation is error-prone |
+| **Auth0 / Okta / Azure AD B2C** | Managed IdP; OAuth2/OIDC flows; social login | External dependency; latency per auth call; cost at scale; less control over token claims |
+| **OpenIddict** | OpenID Connect server on top of EF Core | Standards-based; more flexible than Identity alone | More moving parts; requires OIDC client configuration |
+
+**Why ASP.NET Core Identity:** The platform needs full control over user data (gambling regulations require data residency), custom JWT claims (`display_name`, roles), and an on-premises deployment. Identity + EF Core satisfies all three with minimal code.
+
+---
+
+### 12.6 Entity Framework Core
+
+**Used for:** ORM for all four PostgreSQL databases.
+
+| Technology | Pros | Cons |
+|---|---|---|
+| **EF Core** ✓ | LINQ queries; migrations; change tracking; `Include()` for eager loading; works with Postgres via Npgsql | N+1 query risk; migration conflicts in teams; change tracker overhead for high-volume writes |
+| **Dapper** | Raw SQL control; minimal overhead; great for complex queries | No migrations; no change tracking; more boilerplate for CRUD | 
+| **NHibernate** | Mature; session factory; lazy loading | Steeper learning curve; heavier than EF Core; smaller community now |
+| **Raw ADO.NET** | Maximum performance and control | Entirely hand-written SQL; no migration tooling |
+
+**When EF Core is a liability in this codebase:** `LobbyController.JoinTable` loads a table with all seats via `Include(t => t.Seats)`. Under high concurrency this loads the full seat list on every join request. Dapper with a targeted `SELECT` + optimistic concurrency token would be faster. EF Core is the right default for CRUD-heavy services (Player, Payment) but overkill for the Lobby's hot paths.
+
+---
+
+### 12.7 xUnit + Moq + FluentAssertions
+
+**Used for:** 60 unit tests in `PokerPlatform.GameEngine.Tests`.
+
+| Technology | Pros | Cons |
+|---|---|---|
+| **xUnit** ✓ | Parallelism by default; `[Theory]` + `[InlineData]` for data-driven tests; no `[Setup]`/`[TearDown]` (constructors); strongly favoured by ASP.NET Core team | Minor: no built-in parameterised test name formatting |
+| **NUnit** | Established; `[TestCase]`; rich constraints | Less idiomatic for async tests; `[Setup]` global state can cause test pollution |
+| **MSTest** | Microsoft-native; Visual Studio integration | Slowest of the three; least modern API |
+| **Moq** ✓ | Simple mock setup; `Mock.Of<T>()`; `Verify()` | Reflection-based; slower compile-time feedback; `Moq.Strict` mode helps but verbose |
+| **NSubstitute** | More readable `Arg.Any<T>()` syntax | Less familiar in .NET ecosystem |
+| **FluentAssertions** ✓ | Readable: `.Should().Be()`, `.Should().ContainKey()` | Additional NuGet dependency |
+
+---
+
+### 12.8 Zustand (Frontend State)
+
+**Used for:** Global client state — `tableStore` (all table/game state), `authStore` (JWT + user identity).
+
+| Technology | Model | Pros | Cons |
+|---|---|---|---|
+| **Zustand** ✓ | Minimal flux; direct mutation via `set()` | No provider boilerplate; selector-based subscription prevents unnecessary re-renders; action and state co-located; easy to call outside React (e.g., from SignalR handler) | Small ecosystem; devtools extension less polished than Redux |
+| **Redux Toolkit** | Flux with immer; slices | Excellent devtools; predictable; large ecosystem; time-travel debugging | Verbose even with RTK; `createSlice` + `createAsyncThunk` add ceremony for simple cases |
+| **React Context + useReducer** | Built-in React | Zero dependencies | Context re-renders every consumer on any change; must memoize carefully; not suitable for high-frequency updates (game events) |
+| **Jotai / Recoil** | Atomic; fine-grained reactivity | Atom-level subscriptions avoid re-renders | Atomic model is harder to reason about for a large interconnected game state object |
+| **MobX** | Observable/reactive | Auto-tracking; minimal boilerplate | Implicit reactivity can hide bugs; decorators still not standard |
+
+**Why Zustand here:** `updateFromEvent` is called from a SignalR callback (outside React). Zustand's `useTableStore.getState().updateFromEvent(...)` and `useTableStore.setState(...)` work without a React context. Redux would require dispatching to a store outside the Provider, which is possible but awkward.
+
+---
+
+### 12.9 TanStack Query (React Query)
+
+**Used for:** Fetching lobby table data (`GET /api/lobby/tables/{id}`) with caching, background revalidation, and cache invalidation on leave.
+
+| Technology | Pros | Cons |
+|---|---|---|
+| **TanStack Query** ✓ | Declarative fetching; automatic background revalidation; `staleTime` / `gcTime` control; `invalidateQueries` / `removeQueries` for precise cache control; loading/error states built in | Adds 13 KB (gzipped); abstraction can hide raw `fetch` behavior |
+| **SWR** | Similar feature set; smaller; Vercel-backed | Less control over mutation flow; `mutate()` less flexible than TQ's `invalidateQueries` |
+| **Redux RTK Query** | Integrated with Redux; auto-generated hooks from endpoint definitions | Only worthwhile if already using Redux; overkill otherwise |
+| **Axios + useEffect** | Full manual control; familiar | Boilerplate for loading/error/caching states; easy to introduce stale-closure bugs |
+| **Raw `fetch` + SWR** | Minimal dependencies | Same trade-offs as SWR |
+
+**Cache invalidation bug this project fixed:** After leaving a table, the stale TanStack Query cache showed the user as still seated. On re-entry, the `useEffect` auto-set mode to `'player'`, bypassing the buy-in dialog. The fix: `queryClient.removeQueries({ queryKey: ['table', id] })` in `leaveTable()`. `staleTime: 0` alone doesn't prevent this — TanStack Query can still serve cached data while revalidating in the background.
+
+---
+
+### 12.10 Vite (Frontend Build Tool)
+
+**Used for:** Development server with HMR, production bundling, TypeScript transpilation.
+
+| Technology | Pros | Cons |
+|---|---|---|
+| **Vite** ✓ | ESM-native dev server (sub-50ms HMR); `esbuild` for pre-bundling; Rollup for production; TypeScript out of the box; `vite.config.ts` proxy for WSL2 networking | Less mature plugin ecosystem than webpack; full type-checking requires separate `tsc` run |
+| **Create React App (webpack)** | Zero-config; established; well-documented | Slow HMR (500ms+); deprecated in favour of framework-specific tools |
+| **Next.js** | SSR/SSG; file-based routing; edge functions | Full framework overhead; SSR not needed for a table game that requires real-time WS state |
+| **webpack 5 (manual)** | Maximum configurability | Steep config learning curve; slow cold start |
+| **Parcel** | Zero config | Less control; smaller ecosystem |
