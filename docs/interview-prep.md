@@ -711,3 +711,218 @@ Each table shows the technology used, why it was chosen, and its trade-offs agai
 | **Next.js** | SSR/SSG; file-based routing; edge functions | Full framework overhead; SSR not needed for a table game that requires real-time WS state |
 | **webpack 5 (manual)** | Maximum configurability | Steep config learning curve; slow cold start |
 | **Parcel** | Zero config | Less control; smaller ecosystem |
+
+---
+
+## 13. Concurrent Seat Assignment — Race Condition Analysis
+
+### How `JoinTable` works today
+
+```csharp
+// 1. Load table + all seats in one query
+var table = await db.Tables.Include(t => t.Seats).FirstOrDefaultAsync(t => t.Id == id);
+
+// 2. Find the first free seat
+var freeSeat = table.Seats.FirstOrDefault(s => s.PlayerId == null);
+
+// 3. Claim it
+freeSeat.PlayerId = playerId;
+await db.SaveChangesAsync();
+```
+
+Steps 2 and 3 are **not atomic**. EF Core's default `SaveChangesAsync` issues an `UPDATE ... WHERE Id = @id` with no row-version guard. It does not check whether `PlayerId` is still `NULL` at the time of the update.
+
+### The race condition
+
+```
+Time  Request A (Player 1)         Request B (Player 2)
+ T0   SELECT seats → seat #3 free  SELECT seats → seat #3 free
+ T1   freeSeat = seat #3            freeSeat = seat #3
+ T2   UPDATE seat SET PlayerId=P1   UPDATE seat SET PlayerId=P2
+ T3   SaveChanges → OK              SaveChanges → OK  ← P1 silently overwritten
+```
+
+Both requests return `200 OK` with `SeatNumber = 3`. Player 1 is now invisible — they paid the buy-in and believe they're seated, but the row belongs to Player 2. The game machine will only receive `PlayerJoined` for Player 2 (the last write wins).
+
+**Is this currently handled gracefully?** No. There is no optimistic concurrency token and no SELECT FOR UPDATE / advisory lock. Under low concurrency (the current MVP scale) it will rarely manifest, but it is a correctness bug.
+
+### Fixes (from simplest to most robust)
+
+**Option 1 — Optimistic concurrency token (minimal change)**
+
+Add a `RowVersion` column to `TableSeatEntity`:
+
+```csharp
+// Entity
+[Timestamp]
+public byte[] RowVersion { get; set; } = [];
+
+// DbContext
+entity.Property(e => e.RowVersion).IsRowVersion();
+```
+
+EF Core generates `UPDATE ... WHERE Id = @id AND RowVersion = @original`. If the row has been updated since the read, `SaveChangesAsync` throws `DbUpdateConcurrencyException`. The controller catches it and returns `409 Conflict`. The client retries — this time it reads an occupied seat and receives a proper "No seats available" error.
+
+```csharp
+try
+{
+    await db.SaveChangesAsync();
+}
+catch (DbUpdateConcurrencyException)
+{
+    return Conflict(new { Error = "Seat was taken. Please choose another." });
+}
+```
+
+**Option 2 — Atomic UPDATE with affected-row check**
+
+Skip the read entirely. Issue a single `UPDATE` that claims a free seat only if it is still free:
+
+```sql
+UPDATE "TableSeats"
+SET "PlayerId" = @playerId, "DisplayName" = @displayName, "Stack" = @stack
+WHERE "TableId" = @tableId
+  AND "PlayerId" IS NULL
+  AND "SeatNumber" = (
+      SELECT "SeatNumber" FROM "TableSeats"
+      WHERE "TableId" = @tableId AND "PlayerId" IS NULL
+      ORDER BY "SeatNumber"
+      LIMIT 1
+      FOR UPDATE SKIP LOCKED   -- skip seats being claimed by concurrent transactions
+  )
+RETURNING "SeatNumber";
+```
+
+`FOR UPDATE SKIP LOCKED` is a PostgreSQL extension that skips seats already locked by other concurrent transactions. If the result set is empty, return `409`. This is fully atomic and scales to any number of concurrent requests.
+
+**Option 3 — Serializable transaction**
+
+Wrap the read-modify-write in a `SERIALIZABLE` transaction. PostgreSQL detects the read/write conflict and aborts one of the concurrent transactions with a serialisation error. The application retries. This is the safest option but adds latency and retry logic.
+
+**Option 4 — Distributed lock (Redis SETNX)**
+
+Acquire a Redis lock keyed on `table:{id}:seat-assignment` before reading seats. Only one request holds the lock at a time; others wait (or fail fast). This works across multiple Lobby service instances without changing the DB schema.
+
+### Senior Q&A
+
+**Q: Describe the exact SQL EF Core generates for `SaveChangesAsync` without a concurrency token.**
+A: `UPDATE "TableSeats" SET "PlayerId"=@p0, "DisplayName"=@p1, "Stack"=@p2 WHERE "Id"=@p3` — there is no `WHERE "RowVersion"=@p4` clause. The database will apply the update regardless of what another transaction wrote between the read and the write.
+
+**Q: What does `FOR UPDATE SKIP LOCKED` do and why is it useful here?**
+A: PostgreSQL locks the selected row for the duration of the transaction. Other transactions trying to lock the same row immediately move on to the next unlocked row (`SKIP LOCKED`) rather than waiting. This is ideal for work-queue / seat-claim patterns: each concurrent claim picks a different free seat atomically, with no blocking.
+
+### Principal Q&A
+
+**Q: If the Lobby service is scaled to 3 replicas behind a load balancer, which of the four options above still work?**
+A: Option 1 (RowVersion) works — the database enforces it, not the app. Option 2 (`FOR UPDATE SKIP LOCKED`) works — it's enforced at the database level. Option 3 (SERIALIZABLE transaction) works — also database-enforced. Option 4 (Redis SETNX) works — Redis is shared across replicas. The only approach that *fails* at scale is the current code with no guard.
+
+**Q: The 2-second poll in the Lobby page means 2 seats could appear free simultaneously to two browsers. Even after fixing the backend, how does the frontend experience degrade?**
+A: Browser A and Browser B both see seat #3 as free. Both submit `JoinTable`. With Option 1/2/3, one gets `200` and the other gets `409`. Browser B needs to show a user-friendly message ("Seat just taken — please pick another") and re-fetch the table. The 2-second polling lag means this will happen occasionally; the fix is either pushing a `TableUpdated` SignalR event from the lobby (via the existing `LobbyHub`) or reducing the poll interval to 500 ms.
+
+---
+
+## 14. Production Readiness Roadmap
+
+### What MVP ≠ production
+
+The current platform is a fully functional, working poker application. The gaps below are not bugs — they are deliberate simplifications for a single-instance, single-region MVP.
+
+---
+
+### 14.1 Stateful Services — Horizontal Scaling
+
+| Service | Current constraint | Production path |
+|---|---|---|
+| **Game Engine API** | `TableOrchestrator` and `TableStateCache` are in-process singletons | Sticky routing (load balancer hash on `tableId`) OR move state to Redis (hash for snapshot, pub/sub for fan-out) |
+| **Simulation Worker** | `GameStateMachine` instances live in one process | Same sticky routing; or extract game logic into an isolated "table actor" (Orleans, Akka.NET) per table, schedulable across nodes |
+| **SignalR hub** | No Redis backplane → events only reach clients on the same instance | Add `builder.Services.AddSignalR().AddStackExchangeRedis(...)` — one NuGet package; groups are replicated across all instances |
+
+The minimum-change path to multi-instance: sticky sessions + Redis backplane for SignalR. The relay pattern (Simulation → HTTP → GE) must also target the correct instance — solvable with Kafka (all instances consume the same topic, filtered by `tableId`).
+
+---
+
+### 14.2 Concurrent Seat Assignment
+
+As detailed in §13, `JoinTable` has a lost-update race condition.
+
+**Recommended fix for production:** PostgreSQL `FOR UPDATE SKIP LOCKED` in a raw Dapper query, or add `[Timestamp]` / `RowVersion` to `TableSeatEntity` for EF Core optimistic concurrency. Either can be shipped as a one-day change.
+
+---
+
+### 14.3 Persistence & Durability
+
+| Component | Current | Production |
+|---|---|---|
+| Game state (`GameStateMachine`) | In-memory only; lost on restart | Snapshot to Redis or Postgres before each state transition; rehydrate on startup |
+| Relay event delivery | Fire-and-forget HTTP; lost on GE restart | Kafka producer in Simulation Worker; GE API subscribes — at-least-once, ordered per partition |
+| Refresh tokens | Postgres row; deleted on use | Same; add `IsRevoked` flag + background sweep for expired tokens |
+| Redis leaderboard | No AOF/RDB persistence configured | Enable `appendonly yes` in Redis config; use Redis Sentinel or Cluster for HA |
+
+---
+
+### 14.4 Security Hardening
+
+| Item | Current state | Production requirement |
+|---|---|---|
+| JWT signing key | Plaintext in `appsettings.json` | Inject from Vault / Azure Key Vault at startup; rotate quarterly |
+| Refresh token storage | Plain Base64 in DB | Hash with SHA-256 before storage; compare hash on refresh |
+| HTTPS | Not enforced (HTTP only on each service) | Terminate TLS at the Gateway (nginx/Caddy); HSTS header; redirect HTTP → HTTPS |
+| Rate limiting | None | `Microsoft.AspNetCore.RateLimiting` on login/register (prevent brute force) and on `JoinTable` / `PostAction` (prevent replay spam) |
+| Input validation | Partial (`Math.Clamp` on bots, buy-in checks) | FluentValidation on all request DTOs; maximum field lengths; XSS in display names |
+| SQL injection | EF Core parameterises by default | Audit any raw SQL (Dapper queries); never interpolate user input into queries |
+| `AllowAnonymous` on internal endpoints | `RelayEvent` and `CardsDealt` are `[AllowAnonymous]` | Add a shared secret header (`X-Internal-Key`) or move to a private network segment inaccessible from the internet |
+| Audit log | None | Log every bet, fold, seat join/leave with player ID and timestamp (required for gaming licences) |
+
+---
+
+### 14.5 Observability
+
+| Gap | Fix |
+|---|---|
+| No `.NET` Prometheus metrics | Add `OpenTelemetry.Exporter.Prometheus.AspNetCore`; expose `/metrics`; collect GC pause, HTTP latency, queue depth |
+| Jaeger traces not wired | `AddOpenTelemetry().WithTracing(b => b.AddAspNetCoreInstrumentation().AddOtlpExporter())` in each `Program.cs` |
+| No alerting | Prometheus AlertManager rules: `probe_success == 0` for any service, hand-stuck > 10 min, relay error rate > 1% |
+| Logs not aggregated | Ship Serilog output to Loki (via `Serilog.Sinks.Grafana.Loki`) or ElasticSearch; Grafana dashboards over structured logs |
+
+---
+
+### 14.6 Database Operational Readiness
+
+| Item | Action |
+|---|---|
+| Connection pooling | `Npgsql` uses a default pool; set `Max Pool Size` based on `max_connections` on the Postgres instance (default 100; plan for 10 services × 10 connections each) |
+| Migrations in production | Run `dotnet ef database update` as part of the deployment pipeline, not at startup (`app.MigrateDatabase()` anti-pattern causes downtime under multiple replicas) |
+| Index audit | `TableSeats (TableId, PlayerId)` index missing — every seat lookup does a full scan on the seats table for the target table. Add: `CREATE INDEX ... ON "TableSeats" ("TableId") WHERE "PlayerId" IS NULL` |
+| Read replicas | Add a `NpgsqlDataSourceBuilder` with read-replica connection string for `GET` endpoints (profile reads, leaderboard display name lookups) |
+| Backup | Automated pg_dump to S3/MinIO nightly; test restore quarterly |
+
+---
+
+### 14.7 Gameplay Correctness for Real Money
+
+| Item | Current state | Required for real money |
+|---|---|---|
+| Rake | Formula exists (`PotCalculator.CalculateRake`) but never called | Enable rake; track in a `RakeTransactions` table; reconcile daily |
+| Player balance enforcement | `BuyIn` is accepted at face value; no payment check before seating | Deduct from `AccountEntity.Balance` atomically with seat claim (two-phase: reserve → seat → confirm) |
+| Hand history | Not persisted | Write immutable hand records (players, actions, outcome) to append-only storage; required for dispute resolution |
+| RNG audit | CSPRNG (`RandomNumberGenerator.GetInt32`) used; statistical tests pass | Third-party RNG certification (eCOGRA / iTech Labs); RNG seed log for reproducibility audit |
+| Self-exclusion | `IsActive` flag on `ApplicationUser`; checked at login | Also check at seat join; integrate with national self-exclusion registers (GamStop in UK) |
+| AML / KYC | None | Identity verification before first withdrawal; transaction monitoring for suspicious patterns |
+
+---
+
+### Senior Q&A
+
+**Q: Which single change would have the highest impact on reliability for real-money play?**
+A: Persisting game state snapshots. Currently a Simulation Worker restart loses all in-progress hands — players lose their bet amounts mid-hand with no recourse. Snapshotting to Redis before each state transition means any restart can resume exactly where the hand left off.
+
+**Q: The relay uses fire-and-forget HTTP. What is the blast radius if the Game Engine API goes down for 30 seconds?**
+A: All `PlayerActed`, `StreetAdvanced`, `ActionRequired` events during the outage are lost. Active games are stuck — players see no updates and cannot act. The 30-second action timer will expire, triggering auto-folds in the simulation, but those folds are also never relayed. When GE comes back up, the browsers reconnect via SignalR and receive a snapshot — but the snapshot only captures the latest cached state, not the missed transitions. The fix is Kafka: the simulation publishes events durably; GE restarts and replays from the last committed offset.
+
+### Principal Q&A
+
+**Q: Design the data model for hand history that satisfies both a dispute-resolution audit and a statistical analysis use case.**
+A: Two tables. `hand_records (hand_id PK, table_id, started_at, ended_at, community_cards JSONB, big_blind)` — one row per hand. `hand_actions (id PK, hand_id FK, sequence_num, player_id, action_type, amount, street, acted_at)` — one row per action, ordered by `sequence_num`. `hand_outcomes (hand_id FK, player_id, net_amount, hand_rank)` — one row per player per hand. For dispute resolution: replay `hand_actions` in order and re-derive the game state. For statistics: aggregate over `hand_outcomes` grouped by `player_id`. Use Postgres `JSONB` for community cards / hole cards since the schema is fixed-size but it's cleaner than 5 nullable card columns. Append-only: no UPDATEs ever; compliance requires immutability.
+
+**Q: How would you roll out the RowVersion concurrency fix without downtime?**
+A: Blue/green: (1) add the `RowVersion` column with `DEFAULT gen_random_bytes(8)` — a non-breaking schema migration; (2) deploy new Lobby service version that reads and writes the token; (3) if the new version needs to be rolled back, the old version still works (it ignores the column). Zero downtime because the migration is additive. The concurrency check only activates when the new service writes `WHERE RowVersion = @original`.
