@@ -1,4 +1,5 @@
 # Interview Prep Guide — Caesars Poker Platform
+
 ### Senior & Principal C# / .NET Engineer Roles
 
 ---
@@ -6,6 +7,7 @@
 ## How to Use This Guide
 
 Each section walks through a component of the platform and provides:
+
 - **What it does** — the design decision and why it was made
 - **How it works** — the key implementation detail
 - **Likely interview questions** — with model answers drawn from the actual code
@@ -40,28 +42,28 @@ Infrastructure
 
 ### Key architectural decisions
 
-| Decision | Reason |
-|---|---|
-| Game logic runs **inside** Simulation Worker, not in Game Engine API | Bots and human action share one `GameStateMachine`; no distributed coordination |
-| Game Engine API acts as a **relay + SignalR hub** only | Separation of concerns; GE doesn't need to understand poker rules |
-| `TableStateCache` (in-memory in GE API) | Late-joining clients get a replay of current hand state without re-querying the simulation |
-| Single SignalR instance with no Redis backplane | Single-instance deployment; avoids operational complexity for MVP |
-| Kafka for hand completion | Decouples leaderboard/stats updates from the game hot path |
+| Decision                                                                   | Reason                                                                                     |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| Game logic runs **inside** Simulation Worker, not in Game Engine API | Bots and human action share one `GameStateMachine`; no distributed coordination          |
+| Game Engine API acts as a **relay + SignalR hub** only               | Separation of concerns; GE doesn't need to understand poker rules                          |
+| `TableStateCache` (in-memory in GE API)                                  | Late-joining clients get a replay of current hand state without re-querying the simulation |
+| Single SignalR instance with no Redis backplane                            | Single-instance deployment; avoids operational complexity for MVP                          |
+| Kafka for hand completion                                                  | Decouples leaderboard/stats updates from the game hot path                                 |
 
 ### Senior questions
 
-**Q: Why not keep the game state machine in the Game Engine API?**  
+**Q: Why not keep the game state machine in the Game Engine API?**
 A: Bots and humans need to share the same in-process state machine. Putting it in the Simulation Worker keeps everything in one process — the bot `ProcessBotActionAsync` tasks and human `ApplyHumanAction` calls operate on the same `GameStateMachine` instance with no IPC latency or distributed locking needed.
 
-**Q: What's the purpose of the relay endpoint (`POST /api/games/internal/{id}/event`)?**  
+**Q: What's the purpose of the relay endpoint (`POST /api/games/internal/{id}/event`)?**
 A: The Simulation Worker can't broadcast to SignalR clients directly (it has no hub reference). Instead it POSTs events to the Game Engine, which stores them in `TableStateCache` and fans out to all WebSocket connections in the `table:{id}` group. This keeps the SignalR hub isolated in one process.
 
 ### Principal questions
 
-**Q: How would you scale the Game Engine API horizontally?**  
+**Q: How would you scale the Game Engine API horizontally?**
 A: Currently impossible without work — `TableStateCache` and `TableOrchestrator` are in-process singletons. Options: (1) sticky sessions with a load balancer keyed on `tableId`; (2) move `TableStateCache` to Redis (pub/sub for fan-out, sorted-set/hash for snapshot); (3) replace the relay pattern with a dedicated message bus (Kafka/RabbitMQ) so each GE instance consumes the same events. Option 2 is the lowest lift.
 
-**Q: What failure modes exist between the Simulation Worker and Game Engine API?**  
+**Q: What failure modes exist between the Simulation Worker and Game Engine API?**
 A: If the relay HTTP POST fails, the GE's `TableStateCache` and all connected clients miss the event. The simulation retries once (150 ms delay) but doesn't persist. Mitigation: use an outbox pattern — write events to a persistent store (Kafka or Postgres) first, then relay; at-least-once delivery with idempotent apply in the cache.
 
 ---
@@ -80,38 +82,38 @@ State is entirely in-memory fields: `_deck`, `_holeCards`, `_communityCards`, `_
 
 ### Key implementation details
 
-**`_actedThisRound: HashSet<Guid>`**  
+**`_actedThisRound: HashSet<Guid>`**
 Pre-`_actedThisRound`, `IsRoundComplete()` checked only bet equality — a single post-flop check would immediately end the round because all `CurrentBet == 0`. Adding `_actedThisRound` requires every non-all-in active player to have explicitly acted before the round closes. It is cleared in `AdvanceStreet()` and on a raise (which re-opens action).
 
-**Blind and street-bet accounting**  
+**Blind and street-bet accounting**
 Blinds reduce `seat.Stack` and set `seat.CurrentBet` but do not add to `_streetBets`. Each `AdvanceStreet()` moves current bets into `_streetBets` and resets `seat.CurrentBet = 0`. `Showdown()` restores all accumulated bets from `_streetBets` before calling `PotCalculator`. This is the only way to reconstruct the full pot after multiple streets.
 
-**`HandResult.NetAmount` semantics**  
+**`HandResult.NetAmount` semantics**
 Instead of gross pot award, each result carries `NetAmount = award − own_contribution`. This eliminates a frontend lookup of a separate `contributions` dictionary (which had Guid case-sensitivity issues across the relay chain) and correctly reflects profit/loss in leaderboard updates.
 
-**BB option (pre-flop special case)**  
+**BB option (pre-flop special case)**
 Pre-flop action starts at `GetNextActiveIndex(_bbIndex)` = UTG. Without `_actedThisRound`, the round could complete before BB exercises their raise option because all players' bets already equal `_currentBet`. `_actedThisRound` forces BB to act.
 
-**`DealerSeat` in `GameStartedPayload`**  
+**`DealerSeat` in `GameStartedPayload`**
 Uses `_seats[_dealerIndex].SeatNumber` (the seat's configured number) not `_dealerIndex` (array index). Without this fix, in a practice table where bots occupy seat numbers 4–5 and the user seat 1, the dealer index (0 or 1) would not match any seat number in the frontend's `occupiedNums` array, breaking the dealer button and blind labels.
 
 ### Senior questions
 
-**Q: Walk through what happens when the last player folds.**  
+**Q: Walk through what happens when the last player folds.**
 A: `ApplyAction(Fold)` sets `seat.IsFolded = true`. `AdvanceAction()` checks `ActiveSeats().Count() <= 1` first — if true it calls `AdvanceStreet()` immediately, bypassing `IsRoundComplete()`. `AdvanceStreet()` accumulates bets, then calls `Showdown()` because only one active player remains.
 
-**Q: How do you prevent a stale auto-fold from firing on the wrong street?**  
+**Q: How do you prevent a stale auto-fold from firing on the wrong street?**
 A: `ProcessBotActionAsync` starts a 30-second timer for each human `ActionRequired`. When it fires, it checks `machine.CurrentActionDeadline <= ar.TimeoutAt`. If the game has advanced to a new street, `_actionDeadline` is updated by `PublishActionRequired()` for the new street's first actor, so `CurrentActionDeadline > ar.TimeoutAt` and the fold is skipped.
 
-**Q: How is the Fisher-Yates shuffle made cryptographically secure?**  
+**Q: How is the Fisher-Yates shuffle made cryptographically secure?**
 A: `Deck.Shuffle()` uses `RandomNumberGenerator.GetInt32(0, i + 1)` (from `System.Security.Cryptography`) instead of `System.Random`. This provides uniform distribution and unpredictability — the chi-squared statistical test in `GameIntegrityStatisticalTests` verifies this against 10,000 shuffles.
 
 ### Principal questions
 
-**Q: `GameStateMachine` is not thread-safe. How would you make it safe if multiple tasks could call `ApplyAction` concurrently?**  
+**Q: `GameStateMachine` is not thread-safe. How would you make it safe if multiple tasks could call `ApplyAction` concurrently?**
 A: Options: (1) a `SemaphoreSlim(1,1)` lock around `ApplyAction` — simple but serialises all actions; (2) a dedicated single-threaded `Channel<ActionRequest>` / actor model so the state machine processes one action at a time without locks; (3) make the state machine immutable and use atomic compare-and-swap on a version counter, discarding stale actions. Option 2 is idiomatic in modern .NET for game loops.
 
-**Q: How would you persist game state so a server restart can resume a hand?**  
+**Q: How would you persist game state so a server restart can resume a hand?**
 A: Snapshot pattern: before each state transition, serialise the full `GameStateMachine` to Redis (or Postgres JSONB) with a version number. On startup, `TableOrchestrator` rehydrates machines from snapshots and re-publishes the latest `ActionRequired`. The main challenge is re-subscribing `OnEvent` handlers (bots, relay) without double-firing past events — solved with a "rehydrated" flag that skips `OnEvent` during load.
 
 ---
@@ -125,11 +127,13 @@ ASP.NET Core Identity backed by PostgreSQL (`poker_auth`). JWT access tokens (8-
 ### Key implementation details
 
 **Token generation flow:**
+
 1. `TokenService.GenerateAccessToken` — HS256 JWT with `sub`, `email`, `display_name`, `jti`, and role claims. Signed with `Jwt:Key` from configuration.
 2. `CreateRefreshTokenAsync` — `RandomNumberGenerator.GetBytes(64)` converted to Base64 (96 chars), stored in `RefreshTokens` table with `ExpiresAt`.
 3. Refresh invalidation — single-use: on each refresh call, the old token is deleted and a new one issued. This provides refresh token rotation.
 
 **SignalR auth:**
+
 ```csharp
 OnMessageReceived = ctx => {
     var token = ctx.Request.Query["access_token"];
@@ -138,22 +142,23 @@ OnMessageReceived = ctx => {
     return Task.CompletedTask;
 };
 ```
+
 WebSocket upgrades can't carry `Authorization` headers; the client passes the JWT as a query parameter, and this handler promotes it to the standard bearer token position before the JWT middleware validates it.
 
-**Frontend auto-refresh:**  
+**Frontend auto-refresh:**
 `getValidToken()` in `useTableHub.ts` checks `payload.exp * 1000 < Date.now() + 60_000` (token expires within 60s) and calls `POST /api/auth/refresh` before the SignalR `accessTokenFactory` returns. This avoids mid-session disconnects for long table sessions.
 
 ### Senior questions
 
-**Q: Why use an opaque refresh token stored in the database rather than a JWT refresh token?**  
+**Q: Why use an opaque refresh token stored in the database rather than a JWT refresh token?**
 A: JWTs are self-contained and cannot be revoked without a blocklist. Opaque tokens stored in DB can be instantly revoked on logout, compromised account, or password change with a single row delete. For a gambling platform, revocability is non-negotiable.
 
-**Q: What's the security risk of passing the JWT as a query parameter for SignalR?**  
+**Q: What's the security risk of passing the JWT as a query parameter for SignalR?**
 A: Query parameters appear in server access logs, proxy logs, and browser history. Mitigations: use short-lived tokens (8h here); ensure TLS so the query string is encrypted in transit; consider a one-time upgrade token issued specifically for the WebSocket handshake.
 
 ### Principal questions
 
-**Q: How would you implement role-based table access (e.g., VIP tables require a "VIP" role)?**  
+**Q: How would you implement role-based table access (e.g., VIP tables require a "VIP" role)?**
 A: Add a `RequiredRole` column to `TableEntity`. In `LobbyController.JoinTable`, read the `ClaimTypes.Role` from the JWT and reject if the role doesn't match. The role is embedded in the JWT at login time by `TokenService` via `userManager.GetRolesAsync(user)`. No additional round-trips needed.
 
 ---
@@ -166,29 +171,29 @@ PostgreSQL-backed seat management. All game event fan-out from lobby operations 
 
 ### Key implementation details
 
-**Seat assignment with optimistic locking:**  
+**Seat assignment with optimistic locking:**
 `JoinTable` loads the table with all seats in one query (`Include(t => t.Seats)`), finds a free seat, updates it, and calls `SaveChangesAsync`. EF Core's optimistic concurrency (default for Postgres) will throw a `DbUpdateConcurrencyException` if two requests try to claim the same seat simultaneously — the second gets a 409.
 
-**Practice table seat numbering:**  
+**Practice table seat numbering:**
 Bots occupy seat numbers 4–N (starting at 4) so they never collide with the user's lobby seat (always seat 1 for the creator, 2–3 for additional humans). This is critical because `PlayerJoined` cache entries are keyed by `seatNumber`; a collision would overwrite the user's seat with a bot's data.
 
-**Auto-start for human-vs-human tables:**  
+**Auto-start for human-vs-human tables:**
 When a join brings a non-practice table to 2+ occupied seats, `LobbyController` POSTs to the simulation's `start-practice?botCount=0` endpoint. `StartPracticeTableAsync` creates an empty machine; `RunTableLoopAsync` picks up human seats via `GetHumanSeatsAsync` before the first hand. The simulation's `if (_tables.ContainsKey(tableId)) return` prevents duplicate machines.
 
-**Leave cleanup:**  
+**Leave cleanup:**
 `LeaveTable` sends `PlayerLeft` to the Game Engine relay (clears the seat in the frontend), then sends `DELETE /api/simulation/tables/{id}/player/{playerId}` to call `machine.LeaveSeat`. Mid-hand: sets `IsSittingOut = true` → `ActiveSeats()` drops to 1 → `AdvanceAction()` triggers `Showdown()` immediately. Between hands: the seat sync loop removes them before the next `StartHand`.
 
 ### Senior questions
 
-**Q: What happens if the Game Engine relay call in `NotifyPlayerJoinedAsync` fails?**  
+**Q: What happens if the Game Engine relay call in `NotifyPlayerJoinedAsync` fails?**
 A: The lobby returns `200 OK` to the client regardless (`_ = NotifyPlayerJoinedAsync(...)` is fire-and-forget). The client's own store update sets the seat state optimistically. The `TableStateCache` won't have the event but `GameStarted` at the next hand replaces seat state anyway. For production, this should use a transactional outbox.
 
-**Q: How does the waitlist work?**  
+**Q: How does the waitlist work?**
 A: A `Waitlist` table tracks `PlayerId`, `TableId`, and `JoinedAt`. When a seat frees up (`LeaveTable`), the lobby could auto-seat the first waitlisted player. Currently the join logic doesn't auto-trigger from leave — this is a known gap; the lobby returns available seats on `GET /api/lobby/tables/{id}` which the frontend polls or reacts to via SignalR.
 
 ### Principal questions
 
-**Q: This system holds seat state in both PostgreSQL (Lobby DB) and in-memory (GameStateMachine._seats). How do you keep them consistent?**  
+**Q: This system holds seat state in both PostgreSQL (Lobby DB) and in-memory (GameStateMachine._seats). How do you keep them consistent?**
 A: Currently via reconciliation: `RunTableLoopAsync` calls `GetHumanSeatsAsync` before each hand and calls `JoinSeat`/`LeaveSeat` to sync. The lobby is the source of truth for who is seated; the game machine is the runtime view. This means there's a window (during a hand) where the two can diverge — handled by `IsSittingOut` for mid-hand leaves. For a production system, the game machine's view should be derived from an event stream originating in the lobby, not polled.
 
 ---
@@ -198,6 +203,7 @@ A: Currently via reconciliation: `RunTableLoopAsync` calls `GetHumanSeatsAsync` 
 ### Design
 
 The GE API has two responsibilities:
+
 1. **SignalR hub** — broadcast game events to connected browser clients
 2. **Relay endpoint** — receive events from the Simulation Worker and fan them out
 
@@ -205,24 +211,24 @@ It owns no game logic and no persistent state beyond the in-memory `TableStateCa
 
 ### Key implementation details
 
-**`TableStateCache` snapshot pattern:**  
+**`TableStateCache` snapshot pattern:**
 Stores a `TableSnapshot` per table in a `ConcurrentDictionary`. On `HandComplete`: clears `GameStarted`, `StreetAdvanced`, `ActionRequired`. On `GameStarted`: rebuilds the `Seats` dictionary from `payload.seats`. Each `PlayerJoined`/`PlayerLeft` incrementally updates `Seats`. `SendSnapshotAsync` replays `PlayerJoined` for all current seats first, then `GameStarted`/`StreetAdvanced`/`ActionRequired` — so a late joiner sees the current seat layout AND the mid-hand state.
 
-**JWT auth for WebSocket:**  
+**JWT auth for WebSocket:**
 The hub is decorated `[Authorize]`; the `JwtBearerEvents.OnMessageReceived` handler in `Program.cs` extracts the token from the `access_token` query parameter for all paths starting with `/hubs`.
 
-**`CardsDealt` — per-player private relay:**  
+**`CardsDealt` — per-player private relay:**
 Hole cards are sensitive. The simulation POSTs to `GET /api/games/internal/{tableId}/event/{playerId}?eventName=CardsDealt`, which broadcasts only to the specific player's SignalR connection ID rather than the entire table group. This requires the client's connection to be in a per-player group: `table:{tableId}:player:{playerId}`.
 
-**80 ms relay delay for `ActionRequired`:**  
+**80 ms relay delay for `ActionRequired`:**
 `StreetAdvanced` and `ActionRequired` fire synchronously in the same `AdvanceStreet()` call. The relay is fire-and-forget async — without the delay, `ActionRequired` can reach the browser before `StreetAdvanced`, causing the browser to clear `actionRequired` to `null` when `StreetAdvanced` arrives. The 80 ms gap ensures ordering without a formal queue.
 
 ### Senior questions
 
-**Q: Why not use a Redis backplane for SignalR to allow multiple GE instances?**  
+**Q: Why not use a Redis backplane for SignalR to allow multiple GE instances?**
 A: The relay pattern is the bottleneck: the simulation posts HTTP to a specific GE instance's URL. Even with a Redis backplane, all clients on other instances would receive the fan-out but the relay would only hit one. Fixing this requires the simulation to publish to a shared bus (Kafka/Redis pub-sub) that all GE instances consume. For MVP, single instance + no backplane is simpler and sufficient.
 
-**Q: Explain the race condition the 80 ms delay solves and why it's a workaround.**  
+**Q: Explain the race condition the 80 ms delay solves and why it's a workaround.**
 A: `AdvanceStreet()` fires `StreetAdvanced` then immediately calls `PublishActionRequired()` which fires `ActionRequired`. Both are relayed via fire-and-forget tasks. If `ActionRequired` is relayed first (smaller HTTP latency that round), the browser's `StreetAdvanced` handler later clears `actionRequired = null`, hiding the action buttons. The 80 ms delay is a heuristic — the proper fix is to relay events in a guaranteed-order single channel (e.g., Kafka partition per table, or a per-table `Channel<T>` within the simulation).
 
 ---
@@ -235,35 +241,35 @@ Runs all `GameStateMachine` instances in-process. For each table, `RunTableLoopA
 
 ### Key implementation details
 
-**Bot decision model:**  
+**Bot decision model:**
 `BotPlayer.DecideActionAsync` is a pure function: given valid actions, pot odds, and a `handStrength` (random double for MVP), it applies a simple strategy table (call with >X pot odds, raise with strong hands). The `ActionDelayMinMs/MaxMs` per profile (100–2500 ms) is scaled by `speedMultiplier` for simulation mode.
 
-**`ProcessBotActionAsync` for humans:**  
+**`ProcessBotActionAsync` for humans:**
 When `ActionRequired` is for a human, the method waits until `ar.TimeoutAt` then checks `machine.CurrentActionDeadline <= ar.TimeoutAt`. If the deadline has advanced (new street started), the fold is stale and skipped. This prevents auto-folding the user on later streets when the pre-flop timer fires late.
 
-**`_actedThisRound` and BB option (simulation consistency):**  
+**`_actedThisRound` and BB option (simulation consistency):**
 Without `_actedThisRound`, the flop's first bot check would cause `IsRoundComplete() = true` immediately (all `CurrentBet == 0`), ending the flop before the other players acted. The fix tracks who has voluntarily acted this round; a raise clears the set (re-opening action).
 
-**Play mode vs Simulation mode:**  
+**Play mode vs Simulation mode:**
 `SimulationConfig.PlayMode = true` skips `SetupTablesAsync` entirely. Only practice tables (created on demand) and human-vs-human tables (auto-started on second seat join) get game machines. This prevents bots from flooding real-money tables in production.
 
-**`RunTableLoopAsync` resilience:**  
+**`RunTableLoopAsync` resilience:**
 Before calling `StartHand`, the loop counts `activePlayers.Count`. If < 2, it sleeps 5 seconds and retries. This prevents an infinite `InvalidOperationException` loop when a player leaves between hands. When the second player joins, `JoinSeat` is called in the same loop iteration, and the hand starts cleanly.
 
 ### Senior questions
 
-**Q: How do bots and humans share the same `GameStateMachine` without race conditions?**  
+**Q: How do bots and humans share the same `GameStateMachine` without race conditions?**
 A: Bot actions are fire-and-forget async tasks; human actions arrive via HTTP. Both call `machine.ApplyAction(playerId, action, amount)`. The `NotYourTurn` check (`_seats[_actionIndex].PlayerId != playerId`) is the first guard — only one player is the action player at any time. However, `ApplyAction` itself is not locked, so true concurrent calls could corrupt `_actedThisRound` or `_streetBets`. In practice, bot random delays (100–2500 ms) make concurrent calls rare, but a production system would need a lock or actor model.
 
-**Q: How is the leaderboard updated from hand results?**  
+**Q: How is the leaderboard updated from hand results?**
 A: `UpdateLeaderboardAsync` is called per `HandComplete` event inside the simulation. It calls `RedisLeaderboard.IncrementScoreAsync` with `result.NetAmount` (net profit — positive for winners, negative for losers). `WinRateBb100` uses a running weighted average: `(prev * (hands-1) + bb100) / hands`. This is an approximation; a true time-series store would be more accurate.
 
 ### Principal questions
 
-**Q: How would you remove the 10-second inter-hand delay while still giving the browser time to show the win result?**  
+**Q: How would you remove the 10-second inter-hand delay while still giving the browser time to show the win result?**
 A: Use an event-driven approach: the browser sends a `ReadyForNextHand` message over SignalR once the win overlay dismissal animation completes (or after N seconds). The simulation waits for all human players in the table to send this signal (or times out after 15 s). This decouples the delay from a fixed wall-clock value, works at any speed multiplier, and lets the client control UX timing.
 
-**Q: The simulation calls `httpFactory.CreateClient().PostAsync(...)` with no retry policy. What would you do instead?**  
+**Q: The simulation calls `httpFactory.CreateClient().PostAsync(...)` with no retry policy. What would you do instead?**
 A: Use Polly (now built into `IHttpClientFactory` via `AddStandardResilienceHandler` in .NET 8+): exponential backoff with jitter for transient HTTP failures, circuit breaker to avoid hammering a down GE, and fallback to a local event queue. For the relay specifically, the right long-term answer is replacing HTTP calls with a Kafka producer — the relay becomes a consumer in the GE API and gains durability + ordering guarantees.
 
 ---
@@ -276,7 +282,8 @@ Provider-abstracted payment processing with an `IPaymentProvider` interface. Thr
 
 ### Key implementation details
 
-**`IPaymentProvider` strategy pattern:**  
+**`IPaymentProvider` strategy pattern:**
+
 ```csharp
 interface IPaymentProvider {
     string ProviderName { get; }
@@ -285,17 +292,18 @@ interface IPaymentProvider {
     Task<BalanceCheckResult> CheckBalanceAsync(string accountRef);
 }
 ```
+
 The controller resolves the correct provider by matching `req.Provider` string against `IEnumerable<IPaymentProvider>` registered in DI. No switch statements — open/closed principle.
 
-**Daily limit:**  
+**Daily limit:**
 `AccountEntity.DailyDepositTotal` and `DailyResetAt` track rolling 24-hour limits. No cron job: `CheckAndResetDailyLimit()` is called inline on each deposit and resets the counter if `DailyResetAt < UtcNow`.
 
-**Luhn check:**  
+**Luhn check:**
 `SimulatedCardProvider.PassesLuhn(cardNumber)` runs the standard algorithm. Cards failing Luhn return `PaymentResult { Success = false, Error = "Invalid card number" }` without calling the provider.
 
 ### Senior questions
 
-**Q: How would you add a real Stripe provider without touching the controller?**  
+**Q: How would you add a real Stripe provider without touching the controller?**
 A: Implement `IPaymentProvider` in a new `StripePaymentProvider` class, register it in DI, and deploy. The controller's provider resolution by name requires the client to pass `"Stripe"` as the provider. No controller changes.
 
 ---
@@ -308,26 +316,28 @@ Stateless REST API over `poker_player` PostgreSQL. Redis sorted sets for leaderb
 
 ### Key implementation details
 
-**`HandCompletedConsumer` — Kafka consumer group:**  
+**`HandCompletedConsumer` — Kafka consumer group:**
 Group id `player-stats-updater` with `EnableAutoCommit = false`. Commits only after all results for a hand are persisted to both PostgreSQL and Redis. Guarantees at-least-once delivery — a crash before commit causes a replay on restart. Stats updates must be idempotent (or idempotency keys stored) to handle replays.
 
-**WinRateBb100 rolling average:**  
+**WinRateBb100 rolling average:**
+
 ```csharp
 double bb100 = ((double)result.NetAmount / hcp.BigBlind) * 100.0;
 double rate  = ((prev * (hands - 1)) + bb100) / hands;
 await _leaderboard!.UpdateScoreAsync(LeaderboardMetric.WinRateBb100.ToString(), id, rate);
 ```
+
 Running weighted average. `prev` is the current Redis score. This avoids storing individual hand results but introduces precision loss with very large `hands` values.
 
-**Auto-create on first GET `/api/players/me`:**  
+**Auto-create on first GET `/api/players/me`:**
 No registration endpoint. The JWT `display_name` claim is used to seed the player record. This means Auth and Player share the same user identifier (Guid) but have independent databases — loose coupling.
 
 ### Senior questions
 
-**Q: The Kafka consumer uses `AutoOffsetReset.Earliest`. What does this mean and what are the implications?**  
+**Q: The Kafka consumer uses `AutoOffsetReset.Earliest`. What does this mean and what are the implications?**
 A: If no committed offset exists for the group (first run, or after the group is deleted), the consumer starts from the earliest available message in the partition. This means all historical hands are replayed and stats are recomputed from scratch. This is intentional — it makes the stats pipeline self-healing after a data loss event.
 
-**Q: What's wrong with the rolling WinRateBb100 average approach?**  
+**Q: What's wrong with the rolling WinRateBb100 average approach?**
 A: It's not idempotent — replaying the same hand twice inflates `hands` and updates the average incorrectly. A production implementation would store a `HandId` set (Redis SSET) and check membership before processing. Alternatively, store raw `(netAmount, bigBlind)` pairs in a time-series store (InfluxDB, TimescaleDB) and compute rates as aggregate queries.
 
 ---
@@ -338,35 +348,153 @@ A: It's not idempotent — replaying the same hand twice inflates `hands` and up
 
 Single-page application built with Vite + React 19. Global state via Zustand (`tableStore`, `authStore`). SignalR connection managed per table page via `useTableHub` hook. API calls via Axios in `api/client.ts`.
 
+---
+
+### Real-time update pipeline (SignalR)
+
+#### Connection lifecycle — `useTableHub.ts`
+
+```
+Browser mounts PokerTable
+    │
+    ├── new HubConnectionBuilder()
+    │       .withUrl('/hubs/table', { accessTokenFactory: getValidToken })
+    │       .withAutomaticReconnect([1000, 2000, 4000, 8000, 16000, 30000])
+    │       .build()
+    │
+    ├── Register handlers for every event name
+    │   events.forEach(e => connection.on(e, payload => updateFromEvent(e, payload)))
+    │
+    ├── connection.start()
+    │       → browser sends WebSocket upgrade to /hubs/table?access_token=<jwt>
+    │       → Gateway proxies to Game Engine :5002
+    │       → JWT is extracted from query param (JwtBearerEvents.OnMessageReceived)
+    │       → Hub [Authorize] attribute validates it
+    │
+    ├── connection.invoke('JoinTable', tableId)
+    │       → Hub adds connection to SignalR group "table:{tableId}"
+    │       → Hub calls SendSnapshotAsync (replay of current state)
+    │
+    └── onreconnected: re-invoke 'JoinTable' (re-enters the group, re-replays snapshot)
+```
+
+**JWT for WebSocket:**  
+HTTP headers cannot be set on a WebSocket upgrade; the client passes `access_token` as a query parameter. The backend's `JwtBearerEvents.OnMessageReceived` handler promotes it to the standard bearer position before the JWT middleware validates it.
+
+**Token auto-refresh before connect:**  
+`getValidToken()` is an async function passed to `accessTokenFactory`. It inspects `payload.exp * 1000 < Date.now() + 60_000` — if the token expires within 60 seconds it calls `POST /api/auth/refresh` first. This prevents mid-session token expiry from disconnecting the WebSocket (the factory is called on every reconnect).
+
+**Automatic reconnect:**  
+`withAutomaticReconnect([1000, 2000, 4000, 8000, 16000, 30000])` retries with exponential-ish backoff. Each reconnect calls `onreconnected`, which re-invokes `JoinTable` to re-enter the SignalR group and receive a fresh state snapshot — so the browser recovers correctly from temporary network drops.
+
+---
+
+#### Event flow from server to browser
+
+```
+GameStateMachine.OnEvent fires (in Simulation Worker process)
+    │
+    ▼
+RelayEventAsync (Simulation Worker)
+    ├── Serialise payload with JsonNamingPolicy.CamelCase
+    ├── [ActionRequired only] await Task.Delay(80)   ← ordering fix
+    └── POST http://localhost:5002/api/games/internal/{tableId}/event?eventName={name}
+            │
+            ▼
+        GameController.RelayEvent (Game Engine API)
+            ├── TableStateCache.Update(tableId, eventName, payload)   ← persists snapshot
+            └── hub.Clients.Group("table:{tableId}").SendAsync(eventName, payload)
+                        │
+                        ▼
+                    SignalR WebSocket frames → all connected browsers
+                            │
+                            ▼
+                        connection.on(eventName, payload => updateFromEvent(eventName, payload))
+                                │
+                                ▼
+                            tableStore.updateFromEvent(event, payload)
+                                │
+                                └── Zustand set() → React re-render
+```
+
+**`CardsDealt` is different:**  
+Hole cards are private — they go to `POST /api/games/internal/{tableId}/event/{playerId}?eventName=CardsDealt`, which broadcasts only to the connection(s) in the per-player group `table:{tableId}:player:{playerId}`. Every other event goes to the full table group.
+
+---
+
+#### `tableStore.updateFromEvent` — event-to-state mapping
+
+All 10+ event types are handled in a single `switch` statement. The design is intentional: one place to reason about how server events mutate client state.
+
+| Event | Key state changes |
+|---|---|
+| `GameStarted` | Merge seat data into existing array (preserves visual positions), reset `communityCards`, `seatActions`, `pot` from blinds |
+| `CardsDealt` | Set `myCards` (overwrites previous hand's cards) |
+| `HoleCardsDealt` | *(internal — not forwarded to browser directly)* |
+| `StreetAdvanced` | Update `communityCards`, set `status`, clear `actionRequired` |
+| `ActionRequired` | Set `actionRequired` payload, set `activePlayerId` |
+| `PlayerActed` | Update `seatActions`, update `pot`, clear `actionRequired` only if it matches the acting player |
+| `HandComplete` | Set `status = Complete`, update `seats.stack` from `finalStacks`, set `showdownHands` cards, set `lastResults`, schedule `nextHandAt` |
+| `PlayerJoined` | Update the matching seat's `playerId`, `displayName`, `stack` |
+| `PlayerLeft` | Clear the matching seat's `playerId`, `displayName`, `stack` |
+
+**Why clear `actionRequired` only when it matches the acting player?**  
+If `ActionRequired` for player B arrives before `PlayerActed` for player A (a rare network reorder), clearing indiscriminately would hide B's buttons. The guard `s.actionRequired?.playerId === payload.playerId` prevents this.
+
+---
+
+#### Late-join snapshot replay
+
+When a user opens a table that is mid-hand, `SendSnapshotAsync` replays state in this order:
+
+```
+1. PlayerJoined × N   ← all currently seated players (from snap.Seats)
+2. GameStarted        ← current hand number, dealer, stacks (if hand in progress)
+3. StreetAdvanced     ← flop/turn/river community cards (if past pre-flop)
+4. ActionRequired     ← whose turn it is and what actions are available
+```
+
+Each is applied by the same `updateFromEvent` switch, so the browser ends up in exactly the same state as a browser that has been connected from the start.
+
+**`HandComplete` clears `StreetAdvanced`** in the cache, so a user joining *between* hands never sees stale community cards from the previous hand.
+
+---
+
 ### Key implementation details
 
-**`tableStore.updateFromEvent` as the single event handler:**  
-All SignalR events (`GameStarted`, `PlayerActed`, `ActionRequired`, etc.) are routed through one switch/case in `updateFromEvent`. This makes the event processing deterministic and testable. Each case mutates only the relevant slice of state.
+**`tableStore.updateFromEvent` as the single event handler:**
+All SignalR events are routed through one switch/case in `updateFromEvent`. This makes event processing deterministic and testable. Each case mutates only the relevant slice of state.
 
-**`GameStarted` merging strategy:**  
+**`GameStarted` merging strategy:**
 Instead of replacing the entire `seats` array (which would rearrange visual positions), `GameStarted` merges data into the existing array: `s.seats.map(seat => { const gs = payload.seats.find(g => g.seatNumber === seat.seatNumber); return { ...seat, ...(gs ? { ...gs } : {}) }; })`. This keeps the user at the same visual position throughout the session.
 
-**`myCards` persistence across streets:**  
-`myCards` is not cleared in `HandComplete` — it persists until the next `CardsDealt` overwrites it. This keeps the user's hole cards visible through the win result display and inter-hand countdown. The `seat.cards` fallback (from `showdownHands`) shows revealed cards for showdown participants.
+**`myCards` persistence across streets:**
+`myCards` is not cleared in `HandComplete` — it persists until the next `CardsDealt` overwrites it. This keeps the user's hole cards visible through the win result display and inter-hand countdown.
 
-**`TableStateCache` replay on join:**  
-`SendSnapshotAsync` replays `PlayerJoined` for every seat in `snap.Seats` before replaying `GameStarted`. This shows seated players immediately — before the first hand starts — without waiting for a `GameStarted` event.
-
-**React Query cache invalidation on leave:**  
+**React Query cache invalidation on leave:**
 `queryClient.removeQueries({ queryKey: ['table', id] })` is called in `leaveTable()`. This deletes the cached table data so that re-entry fetches fresh data, preventing the stale cache from auto-setting the user to player mode (bypassing the buy-in dialog) on their first re-visit.
 
 ### Senior questions
 
-**Q: Why use Zustand instead of Redux or React Context?**  
+**Q: Why use Zustand instead of Redux or React Context?**
 A: Zustand is minimal, doesn't require a provider tree, and allows direct store reads without re-render subscriptions that don't match. For a game table, only specific components (the seat with the active timer, the betting controls) need to re-render on each `ActionRequired` — Zustand's selector-based subscription avoids cascading re-renders that Context would cause for the whole table component tree.
 
-**Q: Explain the race condition the 80 ms relay delay prevents from the frontend's perspective.**  
+**Q: Explain the race condition the 80 ms relay delay prevents from the frontend's perspective.**
 A: `StreetAdvanced` handler sets `actionRequired: null`. Without the delay, `ActionRequired` can arrive first (setting the new street's action), then `StreetAdvanced` arrives and clears it. The user sees the action buttons flash and disappear. With the 80 ms gap, `StreetAdvanced` always arrives first, correctly clearing the stale action, and `ActionRequired` then sets the fresh one.
+
+**Q: What happens when the SignalR connection drops mid-hand and reconnects?**
+A: `withAutomaticReconnect` retries. On each successful reconnect, `onreconnected` calls `JoinTable` again. The hub re-adds the connection to the table group and calls `SendSnapshotAsync`, which replays `PlayerJoined`, `GameStarted`, `StreetAdvanced`, and `ActionRequired` from the cache. The browser rebuilds its full state from the snapshot, as if it had just joined. Any events missed during the disconnect that caused state transitions (e.g., a street advancing) are covered by the snapshot replay.
+
+**Q: How does the frontend know whose turn it is to act?**
+A: The `ActionRequired` event payload contains `playerId`. The `useTableStore` sets `actionRequired = payload`. In `PokerTable.tsx`, `isMyTurn = !!actionRequired && actionRequired.playerId.toLowerCase() === userId.toLowerCase()`. `BettingControls` renders only when `isMyTurn` is true. All other clients see the same `ActionRequired` event but their `userId` doesn't match, so they see "Waiting for your turn…" instead.
 
 ### Principal questions
 
-**Q: `tableStore` uses a large flat state object. How would you refactor it for a production-scale table with 9 players and multiple side pots?**  
+**Q: `tableStore` uses a large flat state object. How would you refactor it for a production-scale table with 9 players and multiple side pots?**
 A: Normalise by extracting `seats`, `pots`, and `actions` into separate sub-stores or slices. Use `useShallow` from Zustand to prevent re-renders when unrelated slices change. For side pots, replace the single `pot: number` with `pots: SidePot[]` already defined in the interface but not fully utilised. The `contributions` and `finalStacks` maps should be derived computations rather than stored separately.
+
+**Q: The 80 ms delay is a heuristic. How would you eliminate it properly?**
+A: Publish events to a per-table Kafka partition (key = `tableId`). The partition guarantees ordering. The Game Engine API consumes the partition and broadcasts in consumption order — `StreetAdvanced` always precedes `ActionRequired` because they were produced in that order. Alternatively, within the Simulation Worker, use a per-table `Channel<GameEvent>` (bounded, single-reader) and always flush the channel before returning from `AdvanceStreet`; the relay task processes events in FIFO order with no arbitrary delay needed.
 
 ---
 
@@ -374,15 +502,16 @@ A: Normalise by extracting `seats`, `pots`, and `actions` into separate sub-stor
 
 ### Unit tests (60 tests in `PokerPlatform.GameEngine.Tests`)
 
-| Test class | Coverage |
-|---|---|
-| `GameStateMachineTests` | BB option, pre-flop action order, post-flop both players act, fold-to-one |
-| `HandEvaluatorTests` | All 9 hand ranks, 7-card best-5 selection, tie-breaking |
+| Test class                        | Coverage                                                                                  |
+| --------------------------------- | ----------------------------------------------------------------------------------------- |
+| `GameStateMachineTests`         | BB option, pre-flop action order, post-flop both players act, fold-to-one                 |
+| `HandEvaluatorTests`            | All 9 hand ranks, 7-card best-5 selection, tie-breaking                                   |
 | `GameIntegrityStatisticalTests` | 1,000 full hands — chip conservation, deck fairness (chi-squared), no duplicate shuffles |
-| `EdgeCaseTests` | 9-way all-in, split pot odd cent, 1-chip stack, min/max raise validation |
-| `GameControllerTests` | HTTP layer with `FakeHttpMessageHandler`, `TableOrchestrator` count |
+| `EdgeCaseTests`                 | 9-way all-in, split pot odd cent, 1-chip stack, min/max raise validation                  |
+| `GameControllerTests`           | HTTP layer with `FakeHttpMessageHandler`, `TableOrchestrator` count                   |
 
-**Chip conservation property test:**  
+**Chip conservation property test:**
+
 ```csharp
 long before = seats.Sum(s => s.Stack);
 // ... run N hands ...
@@ -392,12 +521,12 @@ Assert.Equal(before, after);
 
 ### Senior questions
 
-**Q: How would you test `ProcessBotActionAsync` for the stale fold scenario?**  
+**Q: How would you test `ProcessBotActionAsync` for the stale fold scenario?**
 A: Inject a fake `DateTimeOffset` provider so you can control `UtcNow`. Start a hand, advance the street, then fire the pre-flop timer by setting `UtcNow > ar.TimeoutAt`. Assert that `ApplyAction` was not called (stale fold skipped). Alternatively, use `TaskCompletionSource` to control the timer completion in tests.
 
 ### Principal questions
 
-**Q: What's missing from the current test suite for a production gambling platform?**  
+**Q: What's missing from the current test suite for a production gambling platform?**
 A: (1) Integration tests hitting real Postgres/Redis (use Testcontainers); (2) property-based tests for `PotCalculator` (Arbitrary inputs, assert total chips in = total chips out); (3) load tests for `RunTableLoopAsync` at 100× speed with 50 concurrent tables; (4) security tests: JWT forgery, replay attack on refresh tokens, SQL injection via `DisplayName`; (5) chaos tests: kill Kafka mid-hand, kill Redis during leaderboard update.
 
 ---
@@ -406,19 +535,19 @@ A: (1) Integration tests hitting real Postgres/Redis (use Testcontainers); (2) p
 
 ### Observability stack
 
-| Component | Purpose |
-|---|---|
+| Component                      | Purpose                                                                                           |
+| ------------------------------ | ------------------------------------------------------------------------------------------------- |
 | Prometheus + blackbox exporter | Probes `/health/live` on each service; records `probe_success` and `probe_duration_seconds` |
-| Grafana `:3001` | Dashboards for service health and simulation metrics |
-| Jaeger `:16686` | Distributed tracing (OTLP not wired; ready for `AddOpenTelemetry()`) |
-| Kafka UI `:8090` | Consumer group lag, topic inspection |
+| Grafana `:3001`              | Dashboards for service health and simulation metrics                                              |
+| Jaeger `:16686`              | Distributed tracing (OTLP not wired; ready for `AddOpenTelemetry()`)                            |
+| Kafka UI `:8090`             | Consumer group lag, topic inspection                                                              |
 
 **Gap:** The .NET services don't expose a Prometheus `/metrics` endpoint. Adding `OpenTelemetry.Exporter.Prometheus.AspNetCore` and `app.UseOpenTelemetryPrometheusScrapingEndpoint()` to each `Program.cs` would enable CPU, memory, GC pause, and HTTP request rate metrics.
 
 ### Principal questions
 
-**Q: How would you detect and alert on a game machine that has been stuck for 10+ minutes?**  
+**Q: How would you detect and alert on a game machine that has been stuck for 10+ minutes?**
 A: Expose a `/api/simulation/metrics` endpoint that includes per-table `LastHandCompletedAt`. A Prometheus recording rule `time() - last_hand_completed_at > 600` would fire an alert. Alternatively, `RunTableLoopAsync` could expose a health probe that marks the service unhealthy if any table exceeds a configurable idle threshold.
 
-**Q: What would a production deployment look like for this system?**  
+**Q: What would a production deployment look like for this system?**
 A: Kubernetes: each service as a Deployment with `readinessProbe` on `/health/live`. PostgreSQL as a managed service (AWS RDS / Azure Database). Redis Cluster for HA leaderboard. Kafka with 3-broker replication. The Simulation Worker and Game Engine API are co-located (or at least sticky-routed) because of the in-process state coupling. Secret management via Vault (already in the docker-compose). CI: automated `dotnet test` + container image build on every PR. CD: Helm chart with rolling deployment, automated smoke test against `/health/live`.
