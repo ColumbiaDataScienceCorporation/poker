@@ -8,6 +8,7 @@ public sealed record ActionRequiredPayload(
     long         CallAmount,
     long         MinRaise,
     long         MaxRaise,
+    long         Stack,
     DateTimeOffset TimeoutAt
 );
 

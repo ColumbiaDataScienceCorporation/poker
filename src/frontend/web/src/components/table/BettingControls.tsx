@@ -71,7 +71,7 @@ export function BettingControls({ tableId }: Props) {
         )}
         {validActions.includes('AllIn') && (
           <button style={btn('gold')} disabled={acting} onClick={() => act('AllIn', maxRaise)}>
-            All In {fmt(maxRaise)}
+            All In {fmt(actionRequired.stack ?? maxRaise)}
           </button>
         )}
       </div>
@@ -106,7 +106,7 @@ export function BettingControls({ tableId }: Props) {
 }
 
 function fmt(cents: number) {
-  return cents >= 100 ? `$${(cents / 100).toFixed(2)}` : `${cents}c`;
+  return `$${(cents / 100).toFixed(2)}`;
 }
 
 const errStyle: React.CSSProperties = { background: '#c0392b', color: '#fff', padding: '4px 10px', borderRadius: 4, fontSize: 12, textAlign: 'center' };

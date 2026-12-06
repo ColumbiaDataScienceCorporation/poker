@@ -39,7 +39,38 @@ public sealed class TableStateCache
                 var plSeats = new Dictionary<int, JsonElement>(s.Seats);
                 if (payload.TryGetProperty("seatNumber", out var plSn))
                     plSeats.Remove(plSn.GetInt32());
-                return s with { Seats = plSeats };
+                // Strip the leaving player from the cached GameStarted so new joiners don't see them
+                var prunedGs = s.GameStarted;
+                if (s.GameStarted.HasValue && payload.TryGetProperty("seatNumber", out var leaveSn))
+                {
+                    var leaveNum = leaveSn.GetInt32();
+                    var gsObj    = s.GameStarted.Value;
+                    if (gsObj.TryGetProperty("seats", out var gsSeatsArr))
+                    {
+                        var filtered = gsSeatsArr.EnumerateArray()
+                            .Where(seat => !seat.TryGetProperty("seatNumber", out var sn) || sn.GetInt32() != leaveNum)
+                            .ToList();
+                        // Rebuild GameStarted JSON without the leaving player's seat
+                        using var ms  = new System.IO.MemoryStream();
+                        using var w   = new System.Text.Json.Utf8JsonWriter(ms);
+                        w.WriteStartObject();
+                        foreach (var prop in gsObj.EnumerateObject())
+                        {
+                            if (prop.Name == "seats")
+                            {
+                                w.WritePropertyName("seats");
+                                w.WriteStartArray();
+                                foreach (var seat in filtered) seat.WriteTo(w);
+                                w.WriteEndArray();
+                            }
+                            else prop.WriteTo(w);
+                        }
+                        w.WriteEndObject();
+                        w.Flush();
+                        prunedGs = System.Text.Json.JsonDocument.Parse(ms.ToArray()).RootElement.Clone();
+                    }
+                }
+                return s with { Seats = plSeats, GameStarted = prunedGs };
             case "StreetAdvanced":
                 return s with { StreetAdvanced = payload, ActionRequired = null };
             case "ActionRequired":

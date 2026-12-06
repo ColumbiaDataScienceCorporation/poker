@@ -139,7 +139,7 @@ export function PokerTable({ tableId, isSpectator, tableName, tableMeta, onLeave
             <span style={{ color: '#7fb3d3' }}>
               {tableMeta.tableType ?? 'Ring'} &nbsp;·&nbsp;
               ${(tableMeta.sb/100).toFixed(2)}/{(tableMeta.bb/100).toFixed(2)} &nbsp;·&nbsp;
-              Buy-in ${(tableMeta.minBuyIn/100).toFixed(0)}–${(tableMeta.maxBuyIn/100).toFixed(0)}
+              Buy-in ${(tableMeta.minBuyIn/100).toFixed(2)}–${(tableMeta.maxBuyIn/100).toFixed(2)}
               &nbsp;·&nbsp;
             </span>
           )}
@@ -235,7 +235,7 @@ export function PokerTable({ tableId, isSpectator, tableName, tableMeta, onLeave
                 {/* Name & stack */}
                 <div style={s.seatName}>{seat?.displayName ?? (i + 1)}</div>
                 {seat?.playerId && (
-                  <div style={s.seatStack}>${((seat.stack ?? 0) / 100).toFixed(0)}</div>
+                  <div style={s.seatStack}>${(Math.max(0, (seat.stack ?? 0) - (seat.currentBet ?? 0)) / 100).toFixed(2)}</div>
                 )}
 
                 {/* Current bet chip */}
@@ -244,7 +244,7 @@ export function PokerTable({ tableId, isSpectator, tableName, tableMeta, onLeave
                     ...s.betChip,
                     ...(isBetting ? { animation: 'chipBet 0.5s ease-in forwards' } : {})
                   }}>
-                    ${(seat.currentBet / 100).toFixed(0)}
+                    ${(seat.currentBet / 100).toFixed(2)}
                   </div>
                 )}
 
@@ -268,7 +268,7 @@ export function PokerTable({ tableId, isSpectator, tableName, tableMeta, onLeave
                   return (
                     <div style={badgeStyle}>
                       {seatActions[seat.playerId].autoFolded ? '⏱ Timeout' : seatActions[seat.playerId].action}
-                      {!seatActions[seat.playerId].autoFolded && seatActions[seat.playerId].amount > 0 ? ` $${(seatActions[seat.playerId].amount/100).toFixed(0)}` : ''}
+                      {!seatActions[seat.playerId].autoFolded && seatActions[seat.playerId].amount > 0 ? ` $${(seatActions[seat.playerId].amount/100).toFixed(2)}` : ''}
                     </div>
                   );
                 })()}
@@ -377,11 +377,13 @@ export function PokerTable({ tableId, isSpectator, tableName, tableMeta, onLeave
       {/* Win result overlay */}
       {lastResults.length > 0 && status === 'Complete' && handsWatched > 0 && (
         <div style={s.results}>
-          {lastResults.filter(r => r.netAmount > 0).map((r, i) => {
+          {lastResults.filter(r => r.isWinner).map((r, i) => {
             const seatInfo = seats.find(s => s.playerId === r.playerId);
+            const isTie    = r.netAmount === 0;
             return (
               <div key={i} style={s.resultRow}>
-                🏆 {seatInfo?.displayName ?? 'Player'} +${(r.netAmount / 100).toFixed(2)}
+                {isTie ? '🤝' : '🏆'} {seatInfo?.displayName ?? 'Player'}
+                {isTie ? ' Tie' : ` +$${(r.netAmount / 100).toFixed(2)}`}
               </div>
             );
           })}

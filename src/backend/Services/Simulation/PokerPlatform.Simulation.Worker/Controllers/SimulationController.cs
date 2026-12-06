@@ -32,9 +32,9 @@ public sealed class SimulationController(SimulationOrchestrator orchestrator) : 
     }
 
     [HttpPost("stop")]
-    public IActionResult Stop()
+    public async Task<IActionResult> Stop()
     {
-        orchestrator.Stop();
+        await orchestrator.StopAsync();
         return Ok(new { Status = "stopped" });
     }
 
@@ -58,10 +58,11 @@ public sealed class SimulationController(SimulationOrchestrator orchestrator) : 
     // Start bots for a practice table created by a user
     [HttpPost("tables/{tableId}/start-practice")]
     public async Task<IActionResult> StartPractice(Guid tableId,
-        [FromQuery] long bigBlind = 20, [FromQuery] long buyIn = 400000, [FromQuery] int botCount = 2)
+        [FromQuery] long bigBlind = 20, [FromQuery] long buyIn = 400000, [FromQuery] int botCount = 2,
+        [FromQuery] double speedMultiplier = 5.0)
     {
-        await orchestrator.StartPracticeTableAsync(tableId, bigBlind, buyIn, botCount);
-        return Ok(new { status = "practice started", tableId, botCount });
+        await orchestrator.StartPracticeTableAsync(tableId, bigBlind, buyIn, botCount, speedMultiplier);
+        return Ok(new { status = "practice started", tableId, botCount, speedMultiplier });
     }
 
     // Stop and remove a practice table's bots (called when the creator leaves)

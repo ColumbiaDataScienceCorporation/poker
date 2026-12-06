@@ -24,6 +24,7 @@ interface ActionRequired {
   callAmount:   number;
   minRaise:     number;
   maxRaise:     number;
+  stack:        number;
   timeoutAt:    string;
 }
 

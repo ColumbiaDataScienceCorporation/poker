@@ -4,7 +4,7 @@ public sealed class SeatState
 {
     public int      SeatNumber  { get; init; }
     public Guid     PlayerId    { get; init; }
-    public string   DisplayName { get; init; } = string.Empty;
+    public string   DisplayName { get; set; } = string.Empty;
     public long     Stack       { get; set; }         // chips in cents
     public long     CurrentBet  { get; set; }
     public bool     IsFolded    { get; set; }

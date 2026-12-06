@@ -10,11 +10,20 @@ const STAKES = [
   { label: 'High Stakes — $1.00/$2.00', bigBlind: 200 },
 ];
 
+const SPEEDS = [
+  { label: '1× (slow)', value: 1 },
+  { label: '3×', value: 3 },
+  { label: '5× (default)', value: 5 },
+  { label: '10×', value: 10 },
+  { label: '20×', value: 20 },
+];
+
 export function PracticePage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [botCount, setBotCount] = useState(2);
   const [stakeIdx, setStakeIdx] = useState(0);
+  const [speed, setSpeed]       = useState(5);
   const [creating, setCreating] = useState(false);
   const [error, setError]       = useState('');
 
@@ -24,6 +33,7 @@ export function PracticePage() {
       const { data } = await api.post('/api/lobby/practice/create', {
         bigBlind: STAKES[stakeIdx].bigBlind,
         botCount,
+        speedMultiplier: speed,
       });
       qc.invalidateQueries({ queryKey: ['lobby-tables'] });
       navigate(`/table/${data.tableId}`);
@@ -50,6 +60,16 @@ export function PracticePage() {
           ))}
         </div>
 
+        <label style={s.label}>Bot speed</label>
+        <div style={s.botRow}>
+          {SPEEDS.map(sp => (
+            <button key={sp.value} style={{ ...s.botBtn, ...(speed === sp.value ? s.botBtnActive : {}) }}
+              onClick={() => setSpeed(sp.value)}>
+              {sp.label}
+            </button>
+          ))}
+        </div>
+
         <label style={s.label}>Number of bots</label>
         <div style={s.botRow}>
           {[1, 2, 3, 4].map(n => (
@@ -63,7 +83,7 @@ export function PracticePage() {
         <div style={s.info}>
           <div>Buy-in: <strong>${(STAKES[stakeIdx].bigBlind * 100 / 100).toFixed(0)}</strong></div>
           <div>Your stack: <strong>${(STAKES[stakeIdx].bigBlind * 100).toFixed(0)}</strong></div>
-          <div>Speed: <strong>1× (normal)</strong></div>
+          <div>Speed: <strong>{speed}×</strong></div>
         </div>
 
         <button style={s.createBtn} onClick={create} disabled={creating}>

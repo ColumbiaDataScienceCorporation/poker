@@ -21,6 +21,8 @@ public sealed class LobbyDbContext(DbContextOptions<LobbyDbContext> options) : D
         {
             e.HasKey(s => s.Id);
             e.HasIndex(s => new { s.TableId, s.SeatNumber }).IsUnique();
+            // Prevents same player from occupying two seats at the same table (enforced at DB level)
+            e.HasIndex(s => new { s.TableId, s.PlayerId }).IsUnique().HasFilter("\"PlayerId\" IS NOT NULL");
         });
     }
 }

@@ -34,6 +34,7 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
     IConfiguration config, LobbyBridge? lobbyBridge = null, RedisLeaderboard? leaderboard = null) : IDisposable
 {
     private readonly string _gameEngineUrl = config["ServiceUrls:GameEngine"] ?? "http://localhost:5002";
+    private readonly string _lobbyUrl       = config["ServiceUrls:Lobby"]      ?? "http://localhost:5003";
     // Serializer options matching the Game Engine SignalR wire format
     private static readonly JsonSerializerOptions _relayJson = new()
     {
@@ -119,16 +120,22 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
         }
     }
 
-    public void Stop()
+    public async Task StopAsync()
     {
         _running = false;
         _isPlayMode = false;
         _cts.Cancel();
         _tables.Clear();
+        // Await seat clear so Start() sees empty seats immediately after this returns
+        try { await httpFactory.CreateClient().DeleteAsync($"{_lobbyUrl}/api/lobby/internal/bot-seats"); }
+        catch { /* best-effort */ }
     }
 
+    // Synchronous wrapper kept for internal callers
+    public void Stop() => _ = StopAsync();
+
     // Spawn bots for a single practice table created by a user
-    public async Task StartPracticeTableAsync(Guid tableId, long bigBlind, long buyIn, int botCount)
+    public async Task StartPracticeTableAsync(Guid tableId, long bigBlind, long buyIn, int botCount, double speedMultiplier = 5.0)
     {
         if (!_running)
         {
@@ -141,7 +148,7 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
         }
         if (_tables.ContainsKey(tableId)) return; // already running
         var practiceConfig = new SimulationConfig(TableCount: 1, BotsPerTable: botCount,
-            SpeedMultiplier: 1.0, PlayMode: true);
+            SpeedMultiplier: speedMultiplier, PlayMode: true);
         // Bots get random IDs for practice tables (not tied to lobby accounts)
         var bots = Enumerable.Range(0, botCount).Select(i => {
             var profile = BotProfiles.FromEnum((BotProfile)(i % 5));
@@ -155,7 +162,7 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
         }).ToList();
         long sb = bigBlind / 2;
         var machine = new GameStateMachine(tableId, seats, sb, bigBlind,
-            actionTimeout: TimeSpan.FromSeconds(30));
+            actionTimeout: TimeSpan.FromSeconds(30)); // human timeout always 30s; bot speed is controlled via speedMultiplier in DecideActionAsync
         machine.OnEvent += e =>
         {
             if (e.Type == GameEventType.ActionRequired && e.Payload is ActionRequiredPayload ar)
@@ -208,8 +215,10 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
     private void SpawnTable(SimulationConfig config, Guid tableId, long bigBlind, long buyIn,
         IReadOnlyList<(Guid Id, string Name)> lobbyBotIds)
     {
-        // Use real lobby player IDs when available so game engine player IDs match lobby seat IDs
-        var bots = Enumerable.Range(0, config.BotsPerTable)
+        // Only create as many bots as actually joined the lobby; ghost bots with random GUIDs
+        // would be invisible to the lobby (showing e.g. 5/6) while the machine runs 6.
+        int actualBotCount = lobbyBotIds.Count > 0 ? lobbyBotIds.Count : config.BotsPerTable;
+        var bots = Enumerable.Range(0, actualBotCount)
             .Select(i =>
             {
                 var profile  = BotProfiles.FromEnum((BotProfile)(i % 5));
@@ -279,8 +288,15 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
                         .Where(s => !botIds.Contains(s.PlayerId))
                         .Select(s => s.PlayerId).ToHashSet();
                     foreach (var h in humans)
+                    {
                         if (!inGame.Contains(h.PlayerId))
                             machine.JoinSeat(new SeatState { SeatNumber = h.SeatNumber, PlayerId = h.PlayerId, DisplayName = h.DisplayName, Stack = h.Stack });
+                        else
+                        {
+                            // Player is still in the machine (possibly sitting-out from a mid-hand leave) — re-activate
+                            machine.JoinSeat(new SeatState { SeatNumber = h.SeatNumber, PlayerId = h.PlayerId, DisplayName = h.DisplayName, Stack = h.Stack });
+                        }
+                    }
                     foreach (var pid in inGame)
                         if (!humans.Any(h => h.PlayerId == pid))
                             machine.LeaveSeat(pid); // fully removes now that status is Complete
@@ -309,7 +325,9 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
                        && !_cts.Token.IsCancellationRequested)
                     await Task.Delay(50, _cts.Token);
 
-                await Task.Delay((int)(10_000 / config.SpeedMultiplier), _cts.Token);
+                // Inter-hand pause: fixed 10s when humans are watching; scaled for bot-only tables
+                int interHandMs = hasHumans ? 10_000 : (int)(10_000 / config.SpeedMultiplier);
+                await Task.Delay(interHandMs, _cts.Token);
             }
             catch (OperationCanceledException) { break; }
             catch (Exception ex) { logger.LogWarning(ex, "Hand loop error on table {TableId}", tableId); }

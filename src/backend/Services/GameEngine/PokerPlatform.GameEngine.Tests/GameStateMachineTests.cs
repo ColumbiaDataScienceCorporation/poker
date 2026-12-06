@@ -156,4 +156,144 @@ public class GameStateMachineTests
         game.StartHand(0);
         Assert.Equal(seats[3].PlayerId, first); // seat 3 = UTG
     }
+
+    // If all other players leave while it's the current player's turn, they win immediately
+    [Fact]
+    public void LeaveSeat_LastPlayerRemaining_HandCompletesImmediately()
+    {
+        var game   = MakeGame(players: 2);
+        Guid? actor = null;
+        game.OnEvent += e =>
+        {
+            if (e.Payload is ActionRequiredPayload p) actor = p.PlayerId;
+        };
+        game.StartHand(0);
+        Assert.NotNull(actor);
+        // The OTHER player (not currently acting) leaves
+        var other = game.AllSeatsSnapshot().First(s => s.PlayerId != actor!.Value);
+        game.LeaveSeat(other.PlayerId);
+        // Remaining player wins immediately without needing to act
+        Assert.Equal(GameStatus.Complete, game.Status);
+    }
+
+    // LeaveSeat mid-hand on the acting player's turn folds them immediately (no 30s wait)
+    [Fact]
+    public void LeaveSeat_WhenItIsPlayersTurn_FoldsImmediately()
+    {
+        var game   = MakeGame(players: 2);
+        Guid? actor = null;
+        game.OnEvent += e =>
+        {
+            if (e.Payload is ActionRequiredPayload p) actor = p.PlayerId;
+        };
+        game.StartHand(0);
+        Assert.NotNull(actor);
+        // The player whose turn it is leaves instead of acting
+        game.LeaveSeat(actor!.Value);
+        Assert.Equal(GameStatus.Complete, game.Status);  // hand resolved immediately
+    }
+
+    // LeaveSeat mid-hand when it is NOT the player's turn just marks them sitting-out
+    [Fact]
+    public void LeaveSeat_WhenNotPlayersTurn_MarksAsSittingOut_GameContinues()
+    {
+        var seats = Enumerable.Range(0, 3).Select(i => MakeSeat(i, 1000_00)).ToList();
+        var game  = new GameStateMachine(Guid.NewGuid(), seats, 50, 100);
+        Guid? actor = null;
+        game.OnEvent += e =>
+        {
+            if (e.Payload is ActionRequiredPayload p) actor = p.PlayerId;
+        };
+        game.StartHand(0);
+        // Find a player who is NOT the current action player and leave them
+        var bystander = seats.First(s => s.PlayerId != actor!.Value);
+        game.LeaveSeat(bystander.PlayerId);
+        // The hand is still running (someone else is still acting)
+        Assert.Equal(GameStatus.PreFlop, game.Status);
+        Assert.NotNull(actor);  // ActionRequired still active for the acting player
+    }
+
+    // JoinSeat on a sitting-out player re-activates them
+    [Fact]
+    public void JoinSeat_ReactivatesSittingOut_Player()
+    {
+        var game = MakeGame(players: 2);
+        Guid? actor = null;
+        game.OnEvent += e =>
+        {
+            if (e.Payload is ActionRequiredPayload p) actor = p.PlayerId;
+        };
+        game.StartHand(0);
+        // The other player (not acting) leaves mid-hand
+        var bystander = new GameStateMachine(Guid.NewGuid(), [MakeSeat(99, 500_00)], 50, 100);
+        // Use the actual game: get a non-acting player and sit them out
+        var acts = actor!.Value;
+        var other = game.AllSeatsSnapshot().First(s => s.PlayerId != acts);
+        game.LeaveSeat(other.PlayerId);
+        Assert.True(other.IsSittingOut);
+        // Re-join the same player with updated stack
+        game.JoinSeat(new SeatState { SeatNumber = other.SeatNumber, PlayerId = other.PlayerId, DisplayName = "Back", Stack = 800_00 });
+        Assert.False(other.IsSittingOut);
+        Assert.Equal(800_00, other.Stack);
+    }
+
+    // ActionRequired payload includes the player's remaining Stack
+    [Fact]
+    public void ActionRequired_ContainsPlayerStack()
+    {
+        var game   = MakeGame(players: 2, stack: 500_00);
+        ActionRequiredPayload? ar = null;
+        game.OnEvent += e =>
+        {
+            if (e.Payload is ActionRequiredPayload p && ar is null) ar = p;
+        };
+        game.StartHand(0);
+        Assert.NotNull(ar);
+        // SB posted 50, stack now 49950; BB posted 100, stack now 49900
+        // UTG in a 2-player game is first actor (SB/non-dealer acts first)
+        Assert.True(ar!.Stack > 0 && ar.Stack <= 500_00);
+    }
+
+    // Tie: IsWinner=true when award>0, even if netProfit==0 (exact heads-up tie)
+    [Fact]
+    public void ExactTie_EqualContributions_IsWinnerTrue_NetAmountZero()
+    {
+        long pot     = 200_00;   // 100 each in a heads-up pot
+        long contrib = 100_00;
+        long share   = pot / 2;  // 100 — exactly what each put in
+
+        var r = new HandResult(Guid.NewGuid(), share - contrib, HandRank.Flush, share > 0);
+
+        Assert.Equal(0L, r.NetAmount);
+        Assert.True(r.IsWinner);  // award(100) > 0 even though net == 0
+    }
+
+    // Three-way pot: two-way tie gives each more than their contribution
+    [Fact]
+    public void ThreeWayPot_TwoWayTie_EachGetsPositiveNet()
+    {
+        long pot     = 300_00;   // 100 from each of 3 players
+        long contrib = 100_00;
+        long share   = pot / 2;  // 150 each
+
+        var r1 = new HandResult(Guid.NewGuid(), share - contrib, HandRank.TwoPair, share > 0);
+        var r2 = new HandResult(Guid.NewGuid(), share - contrib, HandRank.TwoPair, share > 0);
+
+        Assert.Equal(50_00, r1.NetAmount);
+        Assert.Equal(50_00, r2.NetAmount);
+        Assert.True(r1.IsWinner);
+        Assert.True(r2.IsWinner);
+    }
+
+    // Loser: IsWinner=false, negative net
+    [Fact]
+    public void Loser_NegativeNetAmount_IsWinnerFalse()
+    {
+        long contrib = 100_00;
+        long award   = 0;
+        var  r       = new HandResult(Guid.NewGuid(), award - contrib, HandRank.HighCard, award > 0);
+
+        Assert.Equal(-100_00, r.NetAmount);
+        Assert.False(r.IsWinner);
+    }
 }

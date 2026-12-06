@@ -16,23 +16,23 @@ public static class BotProfiles
 {
     public static readonly BotProfileConfig Nit = new(
         "Nit", Vpip: 0.12, Pfr: 0.08, AggressionFactor: 1.2, BluffFrequency: 0.02,
-        ActionDelayMinMs: 500, ActionDelayMaxMs: 2500);
+        ActionDelayMinMs: 10_000, ActionDelayMaxMs: 30_000);
 
     public static readonly BotProfileConfig Tag = new(
         "Tag", Vpip: 0.22, Pfr: 0.18, AggressionFactor: 2.5, BluffFrequency: 0.08,
-        ActionDelayMinMs: 400, ActionDelayMaxMs: 2000);
+        ActionDelayMinMs: 8_000, ActionDelayMaxMs: 25_000);
 
     public static readonly BotProfileConfig Lag = new(
         "Lag", Vpip: 0.42, Pfr: 0.32, AggressionFactor: 3.0, BluffFrequency: 0.20,
-        ActionDelayMinMs: 300, ActionDelayMaxMs: 1500);
+        ActionDelayMinMs: 6_000, ActionDelayMaxMs: 20_000);
 
     public static readonly BotProfileConfig CallingStation = new(
         "CallingStation", Vpip: 0.65, Pfr: 0.05, AggressionFactor: 0.5, BluffFrequency: 0.01,
-        ActionDelayMinMs: 200, ActionDelayMaxMs: 1200);
+        ActionDelayMinMs: 5_000, ActionDelayMaxMs: 15_000);
 
     public static readonly BotProfileConfig Random = new(
         "Random", Vpip: 0.5, Pfr: 0.5, AggressionFactor: 1.0, BluffFrequency: 0.5,
-        ActionDelayMinMs: 100, ActionDelayMaxMs: 800);
+        ActionDelayMinMs: 5_000, ActionDelayMaxMs: 12_000);
 
     public static BotProfileConfig FromEnum(BotProfile profile) => profile switch
     {
@@ -56,8 +56,8 @@ public sealed class BotPlayer(BotProfileConfig profile, Guid playerId)
         double speedMultiplier = 1.0,
         CancellationToken ct = default)
     {
-        // Scale delays down proportionally so hands complete at the compressed speed
-        int minDelay = Math.Max(1, (int)(Profile.ActionDelayMinMs / speedMultiplier));
+        // Floor at 30ms so even at extreme speed multipliers bots don't act instantaneously
+        int minDelay = Math.Max(30, (int)(Profile.ActionDelayMinMs / speedMultiplier));
         int maxDelay = Math.Max(minDelay, (int)(Profile.ActionDelayMaxMs / speedMultiplier));
         int delay = Random.Shared.Next(minDelay, maxDelay);
         await Task.Delay(delay, ct);

@@ -53,6 +53,11 @@ public sealed class LobbyController(LobbyDbContext db, IHttpClientFactory http,
         if (table.Seats.Any(s => s.PlayerId == playerId))
             return Conflict(new { Error = "Already seated at this table." });
 
+        if (req.BuyIn < table.MinBuyIn)
+            return BadRequest(new { Error = $"Minimum buy-in is ${table.MinBuyIn / 100m:F2}." });
+        if (req.BuyIn > table.MaxBuyIn)
+            return BadRequest(new { Error = $"Maximum buy-in is ${table.MaxBuyIn / 100m:F2}." });
+
         var freeSeat = req.SeatNumber.HasValue
             ? table.Seats.FirstOrDefault(s => s.SeatNumber == req.SeatNumber && s.PlayerId == null)
             : table.Seats.FirstOrDefault(s => s.PlayerId == null);
@@ -176,10 +181,33 @@ public sealed class LobbyController(LobbyDbContext db, IHttpClientFactory http,
         // Signal simulation to start bots for this practice table
         var simUrl = config["ServiceUrls:Simulation"] ?? "http://localhost:5006";
         _ = http.CreateClient().PostAsync(
-            $"{simUrl}/api/simulation/tables/{table.Id}/start-practice?bigBlind={bb}&buyIn={buyin}&botCount={bots}",
+            $"{simUrl}/api/simulation/tables/{table.Id}/start-practice?bigBlind={bb}&buyIn={buyin}&botCount={bots}&speedMultiplier={req.SpeedMultiplier}",
             null);
 
         return Ok(new { TableId = table.Id, SeatNumber = creatorSeat.SeatNumber, Name = table.Name });
+    }
+
+    // Clears all occupied seats on Ring tables — called by simulation on stop so stale bots don't block next start
+    [AllowAnonymous]
+    [HttpDelete("internal/bot-seats")]
+    public async Task<IActionResult> ClearBotSeats()
+    {
+        var ringSeats = await db.Tables
+            .Where(t => t.TableType == TableType.Ring)
+            .Include(t => t.Seats)
+            .SelectMany(t => t.Seats)
+            .Where(s => s.PlayerId != null)
+            .ToListAsync();
+
+        foreach (var seat in ringSeats)
+        {
+            _ = NotifyPlayerLeftAsync(seat.TableId, seat.SeatNumber);
+            seat.PlayerId    = null;
+            seat.DisplayName = null;
+            seat.Stack       = 0;
+        }
+        await db.SaveChangesAsync();
+        return Ok(new { cleared = ringSeats.Count });
     }
 
     private async Task NotifyPlayerLeftAsync(Guid tableId, int seatNumber)
@@ -213,4 +241,4 @@ public sealed record JoinTableRequest(long BuyIn, string DisplayName, int? SeatN
 public sealed record CreateTableRequest(
     string Name, TableType TableType,
     long SmallBlind, long BigBlind, long MinBuyIn, long MaxBuyIn, int MaxSeats = 9);
-public sealed record CreatePracticeRequest(long BigBlind = 20, int BotCount = 2);
+public sealed record CreatePracticeRequest(long BigBlind = 20, int BotCount = 2, double SpeedMultiplier = 5.0);

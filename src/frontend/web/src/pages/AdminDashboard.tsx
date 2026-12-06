@@ -62,6 +62,16 @@ export function AdminDashboard() {
     mutationFn: () => api.post('/sim/stop'),
     onSuccess:  () => qc.invalidateQueries({ queryKey: ['sim-metrics'] }),
   });
+  const switchToSim = useMutation({
+    mutationFn: () => api.post('/sim/stop').then(() =>
+      api.post('/sim/start', { ...simConfig, mode: MODE_MAP[simConfig.mode] ?? 1, playMode: false })),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['sim-metrics'] }),
+  });
+  const switchToPlay = useMutation({
+    mutationFn: () => api.post('/sim/stop').then(() =>
+      api.post('/sim/start', { tableCount: 0, botsPerTable: 0, speedMultiplier: 1, playMode: true })),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['sim-metrics'] }),
+  });
 
   const wallMins = simConfig.fullDayMode
     ? Math.round((simConfig.fullDayHours * 60) / simConfig.speedMultiplier)
@@ -144,16 +154,30 @@ export function AdminDashboard() {
               🎮 Play Mode — global simulation controls disabled. Use Practice Tables for bot play.
             </div>
           )}
-          {!isPlayMode && (<>
-          <button style={{ ...s.btn, background: '#27ae60' }}
-            onClick={() => startSim.mutate()} disabled={isRunning || startSim.isPending}>
-            {startSim.isPending ? 'Starting…' : '▶ Start Simulation'}
-          </button>
-          <button style={{ ...s.btn, background: '#c0392b' }}
-            onClick={() => stopSim.mutate()} disabled={!isRunning || stopSim.isPending}>
-            {stopSim.isPending ? 'Stopping…' : '■ Stop Simulation'}
-          </button>
-          </>)}
+          {isPlayMode && (
+            <button style={{ ...s.btn, background: '#8e44ad' }}
+              onClick={() => switchToSim.mutate()} disabled={switchToSim.isPending}>
+              {switchToSim.isPending ? 'Switching…' : '🔄 Switch to Simulation Mode'}
+            </button>
+          )}
+          {!isPlayMode && !isRunning && (
+            <button style={{ ...s.btn, background: '#27ae60' }}
+              onClick={() => startSim.mutate()} disabled={startSim.isPending}>
+              {startSim.isPending ? 'Starting…' : '▶ Start Simulation'}
+            </button>
+          )}
+          {!isPlayMode && isRunning && (
+            <button style={{ ...s.btn, background: '#c0392b' }}
+              onClick={() => stopSim.mutate()} disabled={stopSim.isPending}>
+              {stopSim.isPending ? 'Stopping…' : '■ Stop Simulation'}
+            </button>
+          )}
+          {!isPlayMode && isRunning && (
+            <button style={{ ...s.btn, background: '#2980b9' }}
+              onClick={() => switchToPlay.mutate()} disabled={switchToPlay.isPending}>
+              {switchToPlay.isPending ? 'Switching…' : '🎮 Switch to Play Mode'}
+            </button>
+          )}
         </div>
         {(startSim.isError || stopSim.isError) && (
           <div style={s.error}>⚠ Failed to reach simulation service. Is it running on :5006?</div>

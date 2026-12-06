@@ -39,22 +39,41 @@ public sealed class GameStateMachine
     // Exposed so ProcessBotActionAsync can detect stale auto-folds across streets
     public DateTimeOffset CurrentActionDeadline => _actionDeadline;
 
-    // Add a player between hands; no-op if already seated
+    // Add a player between hands; if they're already seated but sitting-out (left mid-hand), re-activates them
     public void JoinSeat(SeatState seat)
     {
-        if (_seats.Any(s => s.PlayerId == seat.PlayerId)) return;
+        var existing = _seats.FirstOrDefault(s => s.PlayerId == seat.PlayerId);
+        if (existing is not null)
+        {
+            if (existing.IsSittingOut)
+            {
+                existing.Stack        = seat.Stack;
+                existing.DisplayName  = seat.DisplayName;
+                existing.IsSittingOut = false;
+            }
+            return;
+        }
         _seats.Add(seat);
     }
 
-    // Remove a player; if mid-hand, marks them as sitting-out so the action skips them immediately
+    // Remove a player; folds immediately if it's their turn, otherwise marks sitting-out so action skips them
     public void LeaveSeat(Guid playerId)
     {
         var seat = _seats.FirstOrDefault(s => s.PlayerId == playerId);
         if (seat is null) return;
         if (_status == GameStatus.Waiting || _status == GameStatus.Complete)
+        {
             _seats.Remove(seat);
+        }
         else
-            seat.IsSittingOut = true; // action loop will skip them for the rest of this hand
+        {
+            seat.IsSittingOut = true;
+            if (_status != GameStatus.Showdown && _seats[_actionIndex].PlayerId == playerId)
+                AutoFold(seat);
+            // Last player standing — resolve immediately so they don't sit watching a frozen timer
+            else if (_status != GameStatus.Showdown && ActiveSeats().Count() <= 1)
+                AdvanceAction();
+        }
     }
 
     public event Action<GameEvent>? OnEvent;
@@ -129,6 +148,8 @@ public sealed class GameStateMachine
         switch (action)
         {
             case ActionType.Fold:
+                // If this is the last active non-all-in player, they can't lose by folding
+                if (ActiveSeats().Count(s => !s.IsAllIn) <= 1) break;
                 seat.IsFolded = true;
                 break;
 
@@ -311,6 +332,17 @@ public sealed class GameStateMachine
                 .Where(s => s != null)
                 .ToList();
 
+            if (contenders.Count == 0)
+            {
+                // All eligible players left — award to the last active player (last player standing wins)
+                if (activePlayers.Count > 0)
+                {
+                    activePlayers[0].Stack += pot.Amount;
+                    results.Add(new HandResult(activePlayers[0].PlayerId, pot.Amount, null, true));
+                }
+                continue;
+            }
+
             if (contenders.Count == 1)
             {
                 var winner = contenders[0]!;
@@ -356,7 +388,7 @@ public sealed class GameStateMachine
             var contribution = playerContributions.GetValueOrDefault(s.PlayerId, 0L);
             var netProfit    = award - contribution;
             var handRank     = results.FirstOrDefault(r => r.PlayerId == s.PlayerId && r.HandRank.HasValue)?.HandRank;
-            return new HandResult(s.PlayerId, netProfit, handRank, netProfit > 0);
+            return new HandResult(s.PlayerId, netProfit, handRank, award > 0);
         }).ToList();
 
         _status = GameStatus.Complete;
@@ -396,6 +428,7 @@ public sealed class GameStateMachine
                 CallAmount:   Math.Min(_currentBet - seat.CurrentBet, seat.Stack),
                 MinRaise:     _currentBet + _lastRaiseIncrement,
                 MaxRaise:     seat.Stack + seat.CurrentBet,
+                Stack:        seat.Stack,
                 TimeoutAt:    _actionDeadline
             )));
     }
