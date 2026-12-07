@@ -125,7 +125,13 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
         _running = false;
         _isPlayMode = false;
         _cts.Cancel();
+        // Clear game engine snapshot cache for every active table before clearing tables
+        var tableIds = _tables.Keys.ToList();
         _tables.Clear();
+        var clearTasks = tableIds.Select(id =>
+            httpFactory.CreateClient().DeleteAsync($"{_gameEngineUrl}/api/games/internal/{id}/state")
+                .ContinueWith(_ => { }));
+        await Task.WhenAll(clearTasks);
         // Await seat clear so Start() sees empty seats immediately after this returns
         try { await httpFactory.CreateClient().DeleteAsync($"{_lobbyUrl}/api/lobby/internal/bot-seats"); }
         catch { /* best-effort */ }
@@ -213,7 +219,7 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
         => SpawnTable(config, Guid.NewGuid(), 100, 10000_00, []);
 
     private void SpawnTable(SimulationConfig config, Guid tableId, long bigBlind, long buyIn,
-        IReadOnlyList<(Guid Id, string Name)> lobbyBotIds)
+        IReadOnlyList<(Guid Id, string Name, int SeatNumber)> lobbyBotIds)
     {
         // Only create as many bots as actually joined the lobby; ghost bots with random GUIDs
         // would be invisible to the lobby (showing e.g. 5/6) while the machine runs 6.
@@ -229,7 +235,8 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
 
         var seats = bots.Select((b, i) => new SeatState
         {
-            SeatNumber  = i,
+            // Use the actual lobby seat number so GameStarted seatNumbers match PlayerJoined seatNumbers
+            SeatNumber  = i < lobbyBotIds.Count ? lobbyBotIds[i].SeatNumber : i + 1,
             PlayerId    = b.PlayerId,
             DisplayName = b.DisplayNameOverride ?? b.Profile.Name + i,
             Stack       = buyIn
@@ -311,17 +318,16 @@ public sealed class SimulationOrchestrator(ILogger<SimulationOrchestrator> logge
                     continue;
                 }
 
-                machine.StartHand(handCount % Math.Max(1, bots.Count));
+                // Rotate dealer through all seats so humans get the button too
+                int totalSeats = machine.AllSeatsSnapshot().Count;
+                machine.StartHand(handCount % Math.Max(1, totalSeats));
                 handCount++;
 
-                // Per-street timeout × 4 streets, plus a generous human-action buffer
-                // At 1× with humans: each player gets 30s, up to 4 streets → 300s max
                 bool hasHumans = machine.ActiveSeatsSnapshot().Any(s => !bots.Any(b => b.PlayerId == s.PlayerId));
-                int perHandMs  = hasHumans ? (int)(300_000 / config.SpeedMultiplier)
-                                           : (int)(60_000  / config.SpeedMultiplier);
-                var deadline = DateTime.UtcNow.AddMilliseconds(perHandMs);
+                // No deadline for any table — hand completes naturally when everyone acts.
+                // _cts cancellation is the only forced exit.
+                _ = hasHumans; // suppress unused warning; variable kept for inter-hand logic below
                 while (machine.Status != Domain.Enums.GameStatus.Complete
-                       && DateTime.UtcNow < deadline
                        && !_cts.Token.IsCancellationRequested)
                     await Task.Delay(50, _cts.Token);
 

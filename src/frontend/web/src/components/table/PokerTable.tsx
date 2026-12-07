@@ -377,7 +377,7 @@ export function PokerTable({ tableId, isSpectator, tableName, tableMeta, onLeave
       {/* Win result overlay */}
       {lastResults.length > 0 && status === 'Complete' && handsWatched > 0 && (
         <div style={s.results}>
-          {lastResults.filter(r => r.isWinner).map((r, i) => {
+          {lastResults.filter(r => r.isWinner || r.netAmount === 0).map((r, i) => {
             const seatInfo = seats.find(s => s.playerId === r.playerId);
             const isTie    = r.netAmount === 0;
             return (
@@ -490,7 +490,7 @@ const s: Record<string, React.CSSProperties> = {
   dealerBtn:    { position: 'absolute', top: -8, right: -8, background: '#fff', color: '#000', borderRadius: '50%', width: 18, height: 18, fontSize: 10, fontWeight: 900, display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 10 },
   sbBadge:      { position: 'absolute', top: -8, right: -8, background: '#3498db', color: '#fff', borderRadius: 4, padding: '1px 4px', fontSize: 9, fontWeight: 800, zIndex: 10 },
   bbBadge:      { position: 'absolute', top: -8, right: -8, background: '#e67e22', color: '#fff', borderRadius: 4, padding: '1px 4px', fontSize: 9, fontWeight: 800, zIndex: 10 },
-  seatName:     { fontSize: 10, maxWidth: 68, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'center', color: '#ddd' },
+  seatName:     { fontSize: 10, maxWidth: 90, overflow: 'visible', whiteSpace: 'nowrap', textAlign: 'center' as const, color: '#ddd' },
   seatStack:    { fontSize: 11, color: '#f1c40f', fontWeight: 700 },
   betChip:      { position: 'absolute', top: -22, background: '#f39c12', color: '#000', borderRadius: '50%', width: 28, height: 28, fontSize: 9, fontWeight: 800, display: 'flex', alignItems: 'center', justifyContent: 'center', border: '2px solid #e67e22', zIndex: 8 },
   actionLabel:  { position: 'absolute', top: -32, fontSize: 11, fontWeight: 800, textShadow: '0 1px 3px rgba(0,0,0,0.8)', zIndex: 9, whiteSpace: 'nowrap' },

@@ -199,9 +199,11 @@ public sealed class LobbyController(LobbyDbContext db, IHttpClientFactory http,
             .Where(s => s.PlayerId != null)
             .ToListAsync();
 
+        // Await all PlayerLeft notifications so they reach the game engine before the response returns
+        await Task.WhenAll(ringSeats.Select(seat => NotifyPlayerLeftAsync(seat.TableId, seat.SeatNumber)));
+
         foreach (var seat in ringSeats)
         {
-            _ = NotifyPlayerLeftAsync(seat.TableId, seat.SeatNumber);
             seat.PlayerId    = null;
             seat.DisplayName = null;
             seat.Stack       = 0;

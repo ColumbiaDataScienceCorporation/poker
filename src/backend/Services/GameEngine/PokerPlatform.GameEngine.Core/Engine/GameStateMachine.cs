@@ -133,6 +133,10 @@ public sealed class GameStateMachine
 
     public ActionResult ApplyAction(Guid playerId, ActionType action, long amount = 0)
     {
+        // Reject any action on a finished or not-yet-started game
+        if (_status == GameStatus.Complete || _status == GameStatus.Showdown || _status == GameStatus.Waiting)
+            return ActionResult.InvalidAction;
+
         var seat = _seats.FirstOrDefault(s => s.PlayerId == playerId)
                    ?? throw new InvalidOperationException("Player not at this table.");
 
@@ -148,8 +152,8 @@ public sealed class GameStateMachine
         switch (action)
         {
             case ActionType.Fold:
-                // If this is the last active non-all-in player, they can't lose by folding
-                if (ActiveSeats().Count(s => !s.IsAllIn) <= 1) break;
+                // No-op if this player is the only one left who could win (all others already folded/left)
+                if (!ActiveSeats().Any(s => s.PlayerId != playerId)) break;
                 seat.IsFolded = true;
                 break;
 

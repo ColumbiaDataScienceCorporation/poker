@@ -71,6 +71,15 @@ public sealed class GameController(TableOrchestrator orchestrator, IHubContext<T
         await hub.Clients.User(playerId).SendAsync(eventName, payload);
         return Ok();
     }
+
+    // Removes all cached state for a table (called when simulation stops so stale GameStarted doesn't appear on reconnect)
+    [AllowAnonymous]
+    [HttpDelete("internal/{tableId}/state")]
+    public IActionResult ClearTableState(Guid tableId)
+    {
+        stateCache.Remove(tableId);
+        return Ok();
+    }
 }
 
 public sealed record ActionRequest(ActionType ActionType, long Amount = 0);

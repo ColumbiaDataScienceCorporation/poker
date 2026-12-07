@@ -18,6 +18,8 @@ public sealed class TableStateCache
     public TableSnapshot? Get(Guid tableId) =>
         _snapshots.TryGetValue(tableId, out var s) ? s : null;
 
+    public void Remove(Guid tableId) => _snapshots.TryRemove(tableId, out _);
+
     private static TableSnapshot Apply(TableSnapshot s, string eventName, JsonElement payload)
     {
         switch (eventName)

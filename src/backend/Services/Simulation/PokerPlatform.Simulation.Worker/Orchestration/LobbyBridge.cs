@@ -12,7 +12,7 @@ public sealed class LobbyBridge(IHttpClientFactory httpFactory, IConfiguration c
     private readonly string _playerUrl = config["ServiceUrls:Player"] ?? "http://localhost:5004";
 
     // Returns list of (tableId, bigBlind, buyIn, botPlayerIds[]) from the lobby, with bots seated.
-    public async Task<IReadOnlyList<(Guid TableId, long BigBlind, long BuyIn, List<(Guid Id, string Name)> Bots)>> SetupTablesAsync(
+    public async Task<IReadOnlyList<(Guid TableId, long BigBlind, long BuyIn, List<(Guid Id, string Name, int SeatNumber)> Bots)>> SetupTablesAsync(
         int tableCount, int botsPerTable, CancellationToken ct = default)
     {
         var http = httpFactory.CreateClient();
@@ -30,27 +30,32 @@ public sealed class LobbyBridge(IHttpClientFactory httpFactory, IConfiguration c
 
         logger.LogInformation("Setting up {Count} lobby tables with {Bots} bots each", tables.Count, botsPerTable);
 
-        var result = new List<(Guid, long, long, List<(Guid, string)>)>();
+        var result = new List<(Guid, long, long, List<(Guid, string, int)>)>();
 
         foreach (var table in tables)
         {
-            var tableBots = new List<(Guid Id, string Name)>();
+            var tableBots = new List<(Guid Id, string Name, int SeatNumber)>();
             // 2. Register + login bots for this table, then seat them
             for (int i = 0; i < botsPerTable; i++)
             {
-                var botName = $"Bot_{table.Id.ToString()[..8]}_{i}";
-                var (token, userId) = await RegisterAndLoginBotAsync(http, botName, ct);
+                var botUsername    = $"Bot_{table.Id.ToString()[..8]}_{i}";  // unique across tables for auth
+                var botDisplayName = $"Bot {i + 1}";                         // clean display name
+                var (token, userId) = await RegisterAndLoginBotAsync(http, botUsername, ct);
                 if (token is null) continue;
 
                 var joinResp = await http.PostAsJsonAsync(
                     $"{_lobbyUrl}/api/lobby/tables/{table.Id}/join",
-                    new { buyIn = table.MinBuyIn, displayName = botName },
+                    new { buyIn = table.MinBuyIn, displayName = botDisplayName },
                     ct);
 
                 if (joinResp.IsSuccessStatusCode && userId.HasValue)
-                    tableBots.Add((userId.Value, botName));
+                {
+                    var body = await joinResp.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>(ct);
+                    int seatNum = body.TryGetProperty("seatNumber", out var sn) ? sn.GetInt32() : i + 1;
+                    tableBots.Add((userId.Value, botDisplayName, seatNum));
+                }
                 else
-                    logger.LogDebug("Bot {Name} failed to join table {Id}: {Status}", botName, table.Id, joinResp.StatusCode);
+                    logger.LogDebug("Bot {Name} failed to join table {Id}: {Status}", botDisplayName, table.Id, joinResp.StatusCode);
             }
 
             result.Add((table.Id, table.BigBlind, table.MaxBuyIn, tableBots));
